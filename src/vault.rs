@@ -223,7 +223,7 @@ fn worker_loop(
     while let Ok(command) = rx.recv() {
         let result = match command {
             Command::Create { path, password, encryption } => {
-                send(&tx, &ctx, Event::Progress("Создаю зашифрованную базу…".into()));
+                send(&tx, &ctx, Event::Progress(crate::tr("Creating an encrypted database…", "Создаю зашифрованную базу…").into()));
                 match create_database(&path, password, encryption) {
                     Ok((db, key)) => {
                         let snap = snapshot(&db);
@@ -243,7 +243,7 @@ fn worker_loop(
                 send(
                     &tx,
                     &ctx,
-                    Event::Progress("Проверяю и расшифровываю базу…".into()),
+                    Event::Progress(crate::tr("Verifying and decrypting the database…", "Проверяю и расшифровываю базу…").into()),
                 );
                 let opened = open(&path, password, key_file);
                 match opened {
@@ -308,7 +308,7 @@ fn worker_loop(
                 let group = db
                     .groups
                     .get_mut(&id)
-                    .ok_or_else(|| anyhow!("Папка не найдена"))?;
+                    .ok_or_else(|| anyhow!(crate::tr("Folder not found", "Папка не найдена")))?;
                 group.title = title;
                 group.last_modification_time = keepass_rs::DateInstant::now();
                 db.mark_modified();
@@ -317,21 +317,21 @@ fn worker_loop(
             Command::MoveGroupToRecycleBin { id } => mutate(&mut vault, |db| {
                 let id = parse_node_id(&id)?;
                 if !db.groups.contains_key(&id) {
-                    return Err(anyhow!("Папка не найдена"));
+                    return Err(anyhow!(crate::tr("Folder not found", "Папка не найдена")));
                 }
                 let existing = find_recycle_bin(db)?;
                 if db.root_group_id == Some(id) || existing == Some(id) {
-                    return Err(anyhow!("Эту системную папку нельзя переместить в корзину"));
+                    return Err(anyhow!(crate::tr("This system folder cannot be moved to the recycle bin", "Эту системную папку нельзя переместить в корзину")));
                 }
                 if existing.is_some_and(|bin| group_contains(db, id, bin)) {
-                    return Err(anyhow!("Эта папка содержит корзину и не может быть перемещена в неё"));
+                    return Err(anyhow!(crate::tr("This folder contains the recycle bin and cannot be moved into it", "Эта папка содержит корзину и не может быть перемещена в неё")));
                 }
                 if existing.is_some_and(|bin| group_contains(db, bin, id)) {
-                    return Err(anyhow!("Папка уже находится в корзине"));
+                    return Err(anyhow!(crate::tr("Folder is already in the recycle bin", "Папка уже находится в корзине")));
                 }
                 ensure_recycle_bin(db, existing)?;
                 db.remove_group(&id, true)
-                    .ok_or_else(|| anyhow!("Не удалось переместить папку в корзину"))?;
+                    .ok_or_else(|| anyhow!(crate::tr("Failed to move the folder to the recycle bin", "Не удалось переместить папку в корзину")))?;
                 Ok(())
             }),
             Command::MoveEntryToRecycleBin { id } => mutate(&mut vault, |db| {
@@ -358,7 +358,7 @@ fn worker_loop(
             } => mutate(&mut vault, |db| {
                 let parent_id = parse_node_id(&parent_id)?;
                 if !db.groups.contains_key(&parent_id) {
-                    return Err(anyhow!("Папка не найдена"));
+                    return Err(anyhow!(crate::tr("Folder not found", "Папка не найдена")));
                 }
                 let id = NodeId::new_uuid();
                 let mut group = Group::new(id);
@@ -384,7 +384,7 @@ fn worker_loop(
             } => mutate(&mut vault, |db| {
                 let group_id = parse_node_id(&group_id)?;
                 if !db.groups.contains_key(&group_id) {
-                    return Err(anyhow!("Папка не найдена"));
+                    return Err(anyhow!(crate::tr("Folder not found", "Папка не найдена")));
                 }
                 let id = NodeId::new_uuid();
                 let mut entry = Entry::new(id);
@@ -415,7 +415,7 @@ fn worker_loop(
                 let entry = db
                     .entries
                     .get_mut(&id)
-                    .ok_or_else(|| anyhow!("Запись не найдена"))?;
+                    .ok_or_else(|| anyhow!(crate::tr("Entry not found", "Запись не найдена")))?;
                 entry.title = title;
                 entry.username = ProtectedString::new_plain(&username);
                 if clear_password {
@@ -449,7 +449,7 @@ fn worker_loop(
                 send(
                     &tx,
                     &ctx,
-                    Event::Progress("Сохраняю зашифрованный файл…".into()),
+                    Event::Progress(crate::tr("Saving the encrypted file…", "Сохраняю зашифрованный файл…").into()),
                 );
                 let start = Instant::now();
                 let needs_save = vault.db.as_ref().is_some_and(|db| db.data_modified);
@@ -460,7 +460,7 @@ fn worker_loop(
                 }
             }
             Command::SaveAs { path, sync } => {
-                send(&tx, &ctx, Event::Progress("Сохраняю копию базы…".into()));
+                send(&tx, &ctx, Event::Progress(crate::tr("Saving a copy of the database…", "Сохраняю копию базы…").into()));
                 let start = Instant::now();
                 match save_to(&mut vault, &path) {
                     Ok(()) => {
@@ -474,10 +474,10 @@ fn worker_loop(
                 send(
                     &tx,
                     &ctx,
-                    Event::Progress("Меняю мастер-пароль базы…".into()),
+                    Event::Progress(crate::tr("Changing the database master password…", "Меняю мастер-пароль базы…").into()),
                 );
                 if password.is_empty() {
-                    Event::Error("Новый мастер-пароль не может быть пустым".into())
+                    Event::Error(crate::tr("The new master password cannot be empty", "Новый мастер-пароль не может быть пустым").into())
                 } else if let (Some(old_key), Some(db)) = (vault.key.as_ref(), vault.db.as_mut()) {
                     let mut new_key = CompositeKey::new().with_password(password.as_bytes());
                     password.zeroize();
@@ -488,7 +488,7 @@ fn worker_loop(
                     Event::MasterPasswordChanged
                 } else {
                     password.zeroize();
-                    Event::Error("База не открыта".into())
+                    Event::Error(crate::tr("No database is open", "База не открыта").into())
                 }
             }
             Command::PrepareStartupSync { path, local_sha256, remote_bytes, request } => {
@@ -508,7 +508,7 @@ fn worker_loop(
                 }
             }
             Command::ResolveSync(decision) => {
-                send(&tx, &ctx, Event::Progress("Выполняется синхронизация…".into()));
+                send(&tx, &ctx, Event::Progress(crate::tr("Syncing…", "Выполняется синхронизация…").into()));
                 finish_sync(&mut vault, Instant::now(), None, &tx, &ctx, |vault| sync::resolve(vault, decision))
             }
             Command::TestFtps { config } => match test_ftps(&config) {
@@ -534,7 +534,7 @@ fn return_sync(
     ctx: &eframe::egui::Context,
 ) -> Event {
     if let Some(request) = sync {
-        send(tx, ctx, Event::Progress("Выполняется синхронизация…".into()));
+        send(tx, ctx, Event::Progress(crate::tr("Syncing…", "Выполняется синхронизация…").into()));
         return finish_sync(vault, start, path, tx, ctx, |vault| sync::check(vault, request, true));
     }
     Event::Saved {
@@ -584,7 +584,7 @@ fn finish_sync(
 
 fn mutate(vault: &mut Vault, action: impl FnOnce(&mut Database) -> Result<()>) -> Event {
     let Some(db) = vault.db.as_mut() else {
-        return Event::Error("Сначала откройте базу".into());
+        return Event::Error(crate::tr("Open a database first", "Сначала откройте базу").into());
     };
     match action(db) {
         Ok(()) => Event::Changed(snapshot(db)),
@@ -593,7 +593,7 @@ fn mutate(vault: &mut Vault, action: impl FnOnce(&mut Database) -> Result<()>) -
 }
 
 fn create_database(path: &Path, mut password: Zeroizing<String>, encryption: EncryptionAlgorithm) -> Result<(Database, CompositeKey)> {
-    anyhow::ensure!(!password.is_empty(), "Мастер-пароль не может быть пустым");
+    anyhow::ensure!(!password.is_empty(), crate::tr("The master password cannot be empty", "Мастер-пароль не может быть пустым"));
     let key = CompositeKey::new().with_password(password.as_bytes());
     password.zeroize();
     let mut db = Database::new(DatabaseVersion::KDBX4);
@@ -603,16 +603,16 @@ fn create_database(path: &Path, mut password: Zeroizing<String>, encryption: Enc
     db.root_group_id = Some(root.id);
     db.groups.insert(root.id, root);
     let mut bytes = Vec::new();
-    save_database(&mut bytes, &db, &key).context("Не удалось зашифровать новую базу")?;
-    let check = open_database(bytes.as_slice(), &key).context("Проверка новой базы не прошла")?;
-    anyhow::ensure!(check.encryption_algorithm == encryption, "Алгоритм шифрования не совпадает");
-    anyhow::ensure!(check.root_group_id == db.root_group_id, "Проверка новой базы не прошла");
-    let parent = path.parent().context("Некорректный путь к базе")?;
+    save_database(&mut bytes, &db, &key).context(crate::tr("Failed to encrypt the new database", "Не удалось зашифровать новую базу"))?;
+    let check = open_database(bytes.as_slice(), &key).context(crate::tr("New database verification failed", "Проверка новой базы не прошла"))?;
+    anyhow::ensure!(check.encryption_algorithm == encryption, crate::tr("Encryption algorithm mismatch", "Алгоритм шифрования не совпадает"));
+    anyhow::ensure!(check.root_group_id == db.root_group_id, crate::tr("New database verification failed", "Проверка новой базы не прошла"));
+    let parent = path.parent().context(crate::tr("Invalid database path", "Некорректный путь к базе"))?;
     let temp = parent.join(format!(".peplos-{}.tmp", Uuid::new_v4()));
     let result = (|| -> Result<()> {
         let mut out = OpenOptions::new().write(true).create_new(true).open(&temp)?;
         out.write_all(&bytes)?; out.sync_all()?; drop(out);
-        fs::hard_link(&temp, path).context("Не удалось создать базу: файл уже существует или папка не поддерживает создание файла")?;
+        fs::hard_link(&temp, path).context(crate::tr("Failed to create the database: the file already exists or the folder does not support file creation", "Не удалось создать базу: файл уже существует или папка не поддерживает создание файла"))?;
         Ok(())
     })();
     let _ = fs::remove_file(temp);
@@ -634,7 +634,7 @@ fn open(
     let mut key_file_material = match key_file {
         Some(path) => Some(
             read_key_file(&path)
-                .with_context(|| format!("Файл ключа {} не удалось прочитать", path.display()))?,
+                .with_context(|| format!("{} {} {}", crate::tr("Key file", "Файл ключа"), path.display(), crate::tr("could not be read", "не удалось прочитать")))?,
         ),
         None => None,
     };
@@ -645,9 +645,9 @@ fn open(
         material.zeroize();
     }
     let file = File::open(path)
-        .with_context(|| format!("Файл базы не удалось открыть: {}", path.display()))?;
+        .with_context(|| format!("{}: {}", crate::tr("Failed to open the database file", "Файл базы не удалось открыть"), path.display()))?;
     let db = open_database(file, &key)
-        .map_err(|error| anyhow!("Ошибка чтения базы KeePass: {error}"))?;
+        .map_err(|error| anyhow!("{}: {error}", crate::tr("KeePass database read error", "Ошибка чтения базы KeePass")))?;
     Ok((db, key))
 }
 
@@ -661,7 +661,7 @@ fn read_key_file(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
         return Ok(Zeroizing::new(hex_decode(text)?));
     }
     if bytes.is_empty() {
-        return Err(anyhow!("Файл-ключ пустой"));
+        return Err(anyhow!(crate::tr("The key file is empty", "Файл-ключ пустой")));
     }
     if let Ok(text) = std::str::from_utf8(&bytes) {
         let candidate = text.trim_start_matches('\u{feff}').trim_start();
@@ -702,32 +702,32 @@ fn read_key_file(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
             }
         }
         let data =
-            encoded_data.ok_or_else(|| anyhow!("В XML-файле ключа отсутствует поле Data"))?;
+            encoded_data.ok_or_else(|| anyhow!(crate::tr("Key XML file is missing the Data field", "В XML-файле ключа отсутствует поле Data")))?;
         let version =
-            version.ok_or_else(|| anyhow!("В XML-файле ключа отсутствует версия формата"))?;
+            version.ok_or_else(|| anyhow!(crate::tr("Key XML file is missing the format version", "В XML-файле ключа отсутствует версия формата")))?;
         let key = match version.as_str() {
             v if v.starts_with("1.0") => Zeroizing::new(
                 STANDARD
                     .decode(data.as_bytes())
-                    .context("Некорректные данные XML-файла ключа версии 1.0")?,
+                    .context(crate::tr("Invalid version 1.0 key XML file data", "Некорректные данные XML-файла ключа версии 1.0"))?,
             ),
             "2.0" => {
                 let key = Zeroizing::new(
                     hex_decode(data.as_str())
-                        .context("Некорректные шестнадцатеричные данные XML-файла ключа")?,
+                        .context(crate::tr("Invalid hexadecimal key XML file data", "Некорректные шестнадцатеричные данные XML-файла ключа"))?,
                 );
                 let hash_text = declared_hash.ok_or_else(|| {
-                    anyhow!("В XML-файле ключа версии 2.0 отсутствует контрольная сумма")
+                    anyhow!(crate::tr("Key XML file version 2.0 is missing its checksum", "В XML-файле ключа версии 2.0 отсутствует контрольная сумма"))
                 })?;
                 let hash = hex_decode(&hash_text)
-                    .context("Некорректная контрольная сумма XML-файла ключа")?;
+                    .context(crate::tr("Invalid key XML file checksum", "Некорректная контрольная сумма XML-файла ключа"))?;
                 let expected = Sha256::digest(key.as_slice());
                 if hash.as_slice() != &expected[..4] {
-                    return Err(anyhow!("Контрольная сумма XML-файла ключа не совпадает"));
+                    return Err(anyhow!(crate::tr("Key XML file checksum mismatch", "Контрольная сумма XML-файла ключа не совпадает")));
                 }
                 key
             }
-            other => return Err(anyhow!("Неподдерживаемая версия XML-файла ключа: {other}")),
+            other => return Err(anyhow!("{}: {other}", crate::tr("Unsupported key XML file version", "Неподдерживаемая версия XML-файла ключа"))),
         };
         let mut normalized = Zeroizing::new(vec![0u8; 32]);
         let length = key.len().min(32);
@@ -739,7 +739,7 @@ fn read_key_file(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
 
 fn hex_decode(value: &str) -> Result<Vec<u8>> {
     if value.len() % 2 != 0 {
-        return Err(anyhow!("Некорректная шестнадцатеричная длина ключа"));
+        return Err(anyhow!(crate::tr("Invalid hexadecimal key length", "Некорректная шестнадцатеричная длина ключа")));
     }
     value
         .as_bytes()
@@ -768,7 +768,7 @@ pub fn node_id_string(id: NodeId) -> String {
 fn set_group_icon(db: &mut Database, id: &str, icon_id: u32, png: Option<Vec<u8>>) -> Result<()> {
     let id = parse_node_id(id)?;
     if !db.groups.contains_key(&id) {
-        return Err(anyhow!("Папка не найдена"));
+        return Err(anyhow!(crate::tr("Folder not found", "Папка не найдена")));
     }
     if let Some(png) = png {
         let uuid = Uuid::new_v4();
@@ -810,14 +810,14 @@ fn set_entry_icon(db: &mut Database, id: &str, png: Option<Vec<u8>>) -> Result<(
         let entry = db
             .entries
             .get_mut(&id)
-            .ok_or_else(|| anyhow!("Запись не найдена"))?;
+            .ok_or_else(|| anyhow!(crate::tr("Entry not found", "Запись не найдена")))?;
         entry.custom_icon_uuid = Some(uuid);
         entry.last_modification_time = keepass_rs::DateInstant::now();
     } else {
         let entry = db
             .entries
             .get_mut(&id)
-            .ok_or_else(|| anyhow!("Запись не найдена"))?;
+            .ok_or_else(|| anyhow!(crate::tr("Entry not found", "Запись не найдена")))?;
         entry.custom_icon_uuid = None;
         entry.last_modification_time = keepass_rs::DateInstant::now();
     }
@@ -829,12 +829,12 @@ fn get_password(vault: &Vault, id: &str) -> Result<String> {
     let db = vault
         .db
         .as_ref()
-        .ok_or_else(|| anyhow!("Сначала откройте базу"))?;
+        .ok_or_else(|| anyhow!(crate::tr("Open a database first", "Сначала откройте базу")))?;
     let id = parse_node_id(id)?;
     let entry = db
         .entries
         .get(&id)
-        .ok_or_else(|| anyhow!("Запись не найдена"))?;
+        .ok_or_else(|| anyhow!(crate::tr("Entry not found", "Запись не найдена")))?;
     Ok(entry.password.as_str().to_owned())
 }
 
@@ -842,7 +842,7 @@ fn save(vault: &mut Vault) -> Result<()> {
     let path = vault
         .path
         .clone()
-        .ok_or_else(|| anyhow!("Путь к базе отсутствует"))?;
+        .ok_or_else(|| anyhow!(crate::tr("Database path is missing", "Путь к базе отсутствует")))?;
     save_to(vault, &path)
 }
 
@@ -850,13 +850,13 @@ fn save_to(vault: &mut Vault, path: &Path) -> Result<()> {
     let db = vault
         .db
         .as_ref()
-        .ok_or_else(|| anyhow!("Сначала откройте базу"))?;
+        .ok_or_else(|| anyhow!(crate::tr("Open a database first", "Сначала откройте базу")))?;
     let key = vault
         .key
         .as_ref()
-        .ok_or_else(|| anyhow!("Ключ базы отсутствует"))?;
+        .ok_or_else(|| anyhow!(crate::tr("Database key is missing", "Ключ базы отсутствует")))?;
     let mut bytes = Vec::new();
-    save_database(&mut bytes, db, key).context("Не удалось зашифровать базу")?;
+    save_database(&mut bytes, db, key).context(crate::tr("Failed to encrypt the database", "Не удалось зашифровать базу"))?;
     install_database(path, &bytes, key, db)?;
     if let Some(db) = vault.db.as_mut() {
         db.data_modified = false;
@@ -867,7 +867,7 @@ fn save_to(vault: &mut Vault, path: &Path) -> Result<()> {
 fn install_database(path: &Path, bytes: &[u8], key: &CompositeKey, db: &Database) -> Result<()> {
     let parent = path
         .parent()
-        .ok_or_else(|| anyhow!("Некорректный путь к базе"))?;
+        .ok_or_else(|| anyhow!(crate::tr("Invalid database path", "Некорректный путь к базе")))?;
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -882,11 +882,11 @@ fn install_database(path: &Path, bytes: &[u8], key: &CompositeKey, db: &Database
         out.sync_all()?;
         drop(out);
         let check = open_database(File::open(&temp)?, key).map_err(|_| {
-            anyhow!("Проверка временного KDBX-файла не прошла; исходная база не изменена")
+            anyhow!(crate::tr("Temporary KDBX file verification failed; the original database is unchanged", "Проверка временного KDBX-файла не прошла; исходная база не изменена"))
         })?;
         if check.entry_count() != db.entry_count() || check.group_count() != db.group_count() {
             return Err(anyhow!(
-                "Проверка сохранённого файла не совпала; исходная база не изменена"
+                crate::tr("Saved file verification mismatch; the original database is unchanged", "Проверка сохранённого файла не совпала; исходная база не изменена")
             ));
         }
         let permissions = fs::metadata(path)
@@ -896,7 +896,7 @@ fn install_database(path: &Path, bytes: &[u8], key: &CompositeKey, db: &Database
             fs::set_permissions(&temp, permissions)?;
         }
         fs::rename(&temp, path)
-            .with_context(|| format!("Не удалось заменить базу {}", path.display()))?;
+            .with_context(|| format!("{} {}", crate::tr("Failed to replace the database", "Не удалось заменить базу"), path.display()))?;
         Ok(())
     })();
     if write_result.is_err() {
@@ -916,7 +916,7 @@ fn find_recycle_bin(db: &Database) -> Result<Option<NodeId>> {
             return Ok(Some(id));
         }
     }
-    let root = db.root_group().context("Корневая папка базы отсутствует")?;
+    let root = db.root_group().context(crate::tr("Database root folder is missing", "Корневая папка базы отсутствует"))?;
     let mut candidates = root.child_group_ids.iter().filter_map(|id| {
         let group = db.groups.get(id)?;
         (is_recycle_bin_name(&group.title)
@@ -925,7 +925,7 @@ fn find_recycle_bin(db: &Database) -> Result<Option<NodeId>> {
     });
     let first = candidates.next();
     if candidates.next().is_some() {
-        return Err(anyhow!("Найдено несколько папок корзины. Запись или папка осталась на месте."));
+        return Err(anyhow!(crate::tr("Several recycle-bin folders were found. The entry or folder stayed in place.", "Найдено несколько папок корзины. Запись или папка осталась на месте.")));
     }
     Ok(first)
 }
@@ -938,41 +938,41 @@ fn ensure_recycle_bin(db: &mut Database, existing: Option<NodeId>) -> Result<Nod
         }
         return Ok(NodeId::Uuid(uuid));
     }
-    db.root_group().context("Корневая папка базы отсутствует")?;
+    db.root_group().context(crate::tr("Database root folder is missing", "Корневая папка базы отсутствует"))?;
     db.recycle_bin_uuid = None;
     Ok(db.create_recycle_bin())
 }
 
 fn recycle_entry(db: &mut Database, id: NodeId) -> Result<()> {
     if !db.entries.contains_key(&id) {
-        return Err(anyhow!("Запись не найдена"));
+        return Err(anyhow!(crate::tr("Entry not found", "Запись не найдена")));
     }
-    let parent = db.find_parent_group_of_entry(&id).context("Папка записи не найдена")?;
+    let parent = db.find_parent_group_of_entry(&id).context(crate::tr("Entry folder not found", "Папка записи не найдена"))?;
     let existing = find_recycle_bin(db)?;
     if existing.is_some_and(|bin| group_contains(db, bin, parent)) {
-        return Err(anyhow!("Запись уже находится в корзине"));
+        return Err(anyhow!(crate::tr("Entry is already in the recycle bin", "Запись уже находится в корзине")));
     }
     ensure_recycle_bin(db, existing)?;
-    db.remove_entry(&id, true).context("Не удалось переместить запись в корзину")?;
+    db.remove_entry(&id, true).context(crate::tr("Failed to move the entry to the recycle bin", "Не удалось переместить запись в корзину"))?;
     Ok(())
 }
 
 fn delete_recycled_entry(db: &mut Database, id: NodeId) -> Result<()> {
-    let bin = find_recycle_bin(db)?.context("Корзина не найдена")?;
-    let parent = db.find_parent_group_of_entry(&id).context("Запись не найдена")?;
+    let bin = find_recycle_bin(db)?.context(crate::tr("Recycle bin not found", "Корзина не найдена"))?;
+    let parent = db.find_parent_group_of_entry(&id).context(crate::tr("Entry not found", "Запись не найдена"))?;
     if !group_contains(db, bin, parent) {
-        return Err(anyhow!("Окончательно удалить можно только запись из корзины"));
+        return Err(anyhow!(crate::tr("Only an entry from the recycle bin can be permanently deleted", "Окончательно удалить можно только запись из корзины")));
     }
-    db.remove_entry(&id, false).context("Не удалось удалить запись из корзины")?;
+    db.remove_entry(&id, false).context(crate::tr("Failed to delete the entry from the recycle bin", "Не удалось удалить запись из корзины"))?;
     Ok(())
 }
 
 fn delete_recycled_group(db: &mut Database, id: NodeId) -> Result<()> {
-    let bin = find_recycle_bin(db)?.context("Корзина не найдена")?;
+    let bin = find_recycle_bin(db)?.context(crate::tr("Recycle bin not found", "Корзина не найдена"))?;
     if id == bin || Some(id) == db.root_group_id || !group_contains(db, bin, id) {
-        return Err(anyhow!("Окончательно удалить можно только папку внутри корзины"));
+        return Err(anyhow!(crate::tr("Only a folder inside the recycle bin can be permanently deleted", "Окончательно удалить можно только папку внутри корзины")));
     }
-    db.remove_group(&id, false).context("Не удалось удалить папку из корзины")?;
+    db.remove_group(&id, false).context(crate::tr("Failed to delete the folder from the recycle bin", "Не удалось удалить папку из корзины"))?;
     db.deleted_objects.push(id);
     Ok(())
 }
@@ -994,27 +994,27 @@ fn group_contains(db: &Database, parent: NodeId, child: NodeId) -> bool {
 }
 
 fn consolidate_recycle_bin(db: &mut Database, destination: NodeId) -> Result<()> {
-    let source = db.recycle_bin_uuid.map(NodeId::from_uuid).context("Активная корзина не найдена")?;
-    let root = db.root_group().context("Корневая папка базы отсутствует")?;
+    let source = db.recycle_bin_uuid.map(NodeId::from_uuid).context(crate::tr("Active recycle bin not found", "Активная корзина не найдена"))?;
+    let root = db.root_group().context(crate::tr("Database root folder is missing", "Корневая папка базы отсутствует"))?;
     let root_id = root.id;
     if source == destination
         || !root.child_group_ids.contains(&source)
         || !root.child_group_ids.contains(&destination)
     {
-        return Err(anyhow!("Объединить можно только две разные корзины в корне базы"));
+        return Err(anyhow!(crate::tr("Only two different root recycle bins can be merged", "Объединить можно только две разные корзины в корне базы")));
     }
     let NodeId::Uuid(uuid) = destination else {
-        return Err(anyhow!("Папка не поддерживает назначение корзиной"));
+        return Err(anyhow!(crate::tr("Folder cannot be made the recycle bin", "Папка не поддерживает назначение корзиной")));
     };
-    let target = db.groups.get(&destination).context("Папка назначения не найдена")?;
-    let active = db.groups.get(&source).context("Активная корзина не найдена")?;
+    let target = db.groups.get(&destination).context(crate::tr("Destination folder not found", "Папка назначения не найдена"))?;
+    let active = db.groups.get(&source).context(crate::tr("Active recycle bin not found", "Активная корзина не найдена"))?;
     if !is_recycle_bin_name(&target.title) || !is_recycle_bin_name(&active.title)
         || db.entry_templates_uuid == Some(uuid)
         || db.entry_templates_uuid == db.recycle_bin_uuid
         || group_contains(db, source, destination)
         || group_contains(db, destination, source)
     {
-        return Err(anyhow!("Подходящая папка корзины не найдена"));
+        return Err(anyhow!(crate::tr("No suitable recycle-bin folder found", "Подходящая папка корзины не найдена")));
     }
     let active = db.groups.remove(&source).expect("active group was validated");
     let target = db.groups.get_mut(&destination).expect("destination was validated");
@@ -1136,7 +1136,7 @@ fn walk_group(
 }
 
 pub fn encode_icon_png(bytes: &[u8]) -> Result<Vec<u8>> {
-    let image = image::load_from_memory(bytes).context("Формат изображения не поддерживается")?;
+    let image = image::load_from_memory(bytes).context(crate::tr("Unsupported image format", "Формат изображения не поддерживается"))?;
     let image = image
         .resize(256, 256, image::imageops::FilterType::Lanczos3)
         .to_rgba8();

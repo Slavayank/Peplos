@@ -25,7 +25,7 @@ use winit::platform::windows::WindowExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use zeroize::{Zeroize, Zeroizing};
 
-use storage::{AppSettings, SyncConfig, SyncState};
+use storage::{AppSettings, Language, SyncConfig, SyncState};
 use vault::{Command, Conflict, Decision, EntryInfo, Event, GroupInfo, StartupCheck, SyncRequest, VaultSnapshot};
 
 const BG: Color32 = Color32::from_rgb(0, 0, 0);
@@ -39,6 +39,32 @@ const MUTED: Color32 = Color32::from_rgb(151, 150, 146);
 const BORDER: Color32 = Color32::from_rgba_unmultiplied_const(220, 210, 195, 24);
 // Match the default rounded corner drawn by Windows 11.
 const WINDOW_RADIUS: u8 = 8;
+
+/// Current UI language, shared with the worker thread. English is the
+/// default for new installs; existing settings without the field keep
+/// Russian (see `storage::Language`).
+static LANGUAGE_RU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn current_language() -> Language {
+    if LANGUAGE_RU.load(std::sync::atomic::Ordering::Relaxed) {
+        Language::Ru
+    } else {
+        Language::En
+    }
+}
+
+pub(crate) fn set_current_language(language: Language) {
+    LANGUAGE_RU.store(language == Language::Ru, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Pick the UI string for the current language.
+pub(crate) fn tr(en: &'static str, ru: &'static str) -> &'static str {
+    if LANGUAGE_RU.load(std::sync::atomic::Ordering::Relaxed) {
+        ru
+    } else {
+        en
+    }
+}
 
 fn main() -> eframe::Result<()> {
     let icon = application_icon();
@@ -242,6 +268,7 @@ impl PeplosApp {
             TextureOptions::NEAREST_REPEAT,
         );
         let settings = AppSettings::load();
+        set_current_language(settings.language);
         let unlock = settings.recent_databases.first().map(|recent| UnlockDraft {
             path: PathBuf::from(&recent.path),
             password: String::new(),
@@ -312,9 +339,9 @@ impl PeplosApp {
             grain,
             busy: false,
             status: if has_recent_database {
-                "Введите пароль последней базы"
+                tr("Enter the password of the last database", "Введите пароль последней базы")
             } else {
-                "База не открыта"
+                tr("No database is open", "База не открыта")
             }
             .into(),
             error: None,
@@ -330,17 +357,17 @@ impl PeplosApp {
         while let Ok(result) = self.auto_type_result_rx.try_recv() {
             self.auto_type_running = false;
             match result {
-                Ok(()) => self.status = "Быстрый ввод выполнен".into(),
+                Ok(()) => self.status = tr("Autotype completed", "Быстрый ввод выполнен").into(),
                 Err(message) => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    self.error = Some(format!("Быстрый ввод: {message}"));
+                    self.error = Some(format!("{}: {message}", tr("Autotype", "Быстрый ввод")));
                 }
             }
         }
         while let Ok(event) = self.event_rx.try_recv() {
             match event {
                 Event::Progress(message) => {
-                    if matches!(message.as_str(), "Выполняется синхронизация…" | "Проверяю версию базы на сервере…") {
+                    if matches!(message.as_str(), "Syncing…" | "Выполняется синхронизация…" | "Checking the database version on the server…" | "Проверяю версию базы на сервере…") {
                         self.sync_in_flight = true;
                     }
                     self.status = message;
@@ -397,7 +424,7 @@ impl PeplosApp {
                 }
                 Event::Password(mut password) => {
                     if password.is_empty() {
-                        self.status = "Пароль в записи пустой".into();
+                        self.status = tr("The entry password is empty", "Пароль в записи пустой").into();
                     } else {
                         let mut text = password.to_string();
                         match arboard::Clipboard::new()
@@ -406,11 +433,11 @@ impl PeplosApp {
                             Ok(()) => {
                                 self.clipboard_password = Some((Sha256::digest(text.as_bytes()).into(), Instant::now() + Duration::from_secs(60)));
                                 ctx.request_repaint_after(Duration::from_secs(60));
-                                self.status = "Пароль скопирован на 1 минуту".into();
+                                self.status = tr("Password copied for 1 minute", "Пароль скопирован на 1 минуту").into();
                             },
                             Err(error) => {
                                 self.status =
-                                    format!("Не удалось записать пароль в буфер: {error}");
+                                    format!("{}: {error}", tr("Failed to write the password to the clipboard", "Не удалось записать пароль в буфер"));
                             }
                         }
                         text.zeroize();
@@ -433,7 +460,7 @@ impl PeplosApp {
                     {
                         let request = self.pending_auto_type.take().expect("request exists");
                         if password.is_empty() {
-                            self.status = "Пароль в записи пустой".into();
+                            self.status = tr("The entry password is empty", "Пароль в записи пустой").into();
                         } else {
                             self.auto_type_running = true;
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -471,7 +498,7 @@ impl PeplosApp {
                         self.settings.remember_database(&path);
                         if let Err(error) = self.settings.save() {
                             self.error = Some(format!(
-                                "База сохранена; не удалось обновить список недавних баз: {error}"
+                                "{}: {error}", tr("Database saved; failed to update the recent databases list", "База сохранена; не удалось обновить список недавних баз")
                             ));
                         }
                     }
@@ -484,7 +511,7 @@ impl PeplosApp {
                                     .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs());
                                 state.last_uploaded_sha256 = uploaded_sha256;
                                 state.last_error = None;
-                                self.status = "БД синхронизирована".into();
+                                self.status = tr("Database synced", "БД синхронизирована").into();
                             }
                             Err(message) => {
                                 if let Some(hash) = retry_base_sha256 {
@@ -492,15 +519,15 @@ impl PeplosApp {
                                 }
                                 state.last_error = Some(message.clone());
                                 if sync_transfer_retryable(&message) {
-                                    self.status = "Работа офлайн · нажмите «Сохранить» для отправки".into();
-                                } else if message.contains("Нажмите «Сохранить»") {
+                                    self.status = tr("Offline · press Save to send", "Работа офлайн · нажмите «Сохранить» для отправки").into();
+                                } else if message.contains(tr("Press Save", "Нажмите «Сохранить»")) {
                                     self.status = message.clone();
                                 } else {
-                                    self.status = "База сохранена локально · синхронизация не завершена".into();
-                                    if message.starts_with("Разрешение конфликтов отложено.") {
-                                        self.status = "Конфликт отложен · обе копии сохранены".into();
+                                    self.status = tr("Database saved locally · sync not completed", "База сохранена локально · синхронизация не завершена").into();
+                                    if message.starts_with(tr("Conflict resolution postponed.", "Разрешение конфликтов отложено.")) {
+                                        self.status = tr("Conflict postponed · both copies preserved", "Конфликт отложен · обе копии сохранены").into();
                                     } else {
-                                        self.error = Some(format!("Синхронизация: {message}"));
+                                        self.error = Some(format!("{}: {message}", tr("Sync", "Синхронизация")));
                                     }
                                 }
                             }
@@ -508,7 +535,7 @@ impl PeplosApp {
                         self.settings.set_sync_state_for(current_path, state);
                         let _ = self.settings.save();
                     } else {
-                        self.status = format!("Сохранено локально за {:.2} с", elapsed_ms as f64 / 1000.0);
+                        self.status = format!("{} {:.2} {}", tr("Saved locally in", "Сохранено локально за"), elapsed_ms as f64 / 1000.0, tr("s", "с"));
                     }
                     if let Some(snapshot) = self.snapshot.as_mut() {
                         snapshot.modified = false;
@@ -519,7 +546,7 @@ impl PeplosApp {
                     self.startup_check_in_flight = false;
                     self.startup_check_path = None;
                     self.busy = false;
-                    self.status = "Требуется решение по конфликту синхронизации".into();
+                    self.status = tr("A synchronization conflict needs your decision", "Требуется решение по конфликту синхронизации").into();
                     self.show_conflict_secrets = false;
                     self.sync_conflict = Some(conflict);
                     self.sync_editor = None;
@@ -552,24 +579,24 @@ impl PeplosApp {
                             Ok(check) => {
                                 let message = match check {
                                     StartupCheck::Matches(_) => unreachable!("handled above"),
-                                    StartupCheck::NoRemote => "На сервере ещё нет копии базы. Нажмите «Сохранить», чтобы отправить её.".to_string(),
-                                    StartupCheck::LocalAhead => "Локальная версия базы ждёт отправки на сервер. Нажмите «Сохранить».".to_string(),
-                                    StartupCheck::ServerAhead => "На сервере есть новая версия базы. Нажмите «Сохранить», чтобы получить её.".to_string(),
-                                    StartupCheck::Diverged => "Локальная и серверная версии базы различаются. Нажмите «Сохранить», чтобы сравнить их.".to_string(),
+                                    StartupCheck::NoRemote => tr("The server has no copy of this database yet. Press Save to send it.", "На сервере ещё нет копии базы. Нажмите «Сохранить», чтобы отправить её.").to_string(),
+                                    StartupCheck::LocalAhead => tr("The local database version is waiting to be sent to the server. Press Save.", "Локальная версия базы ждёт отправки на сервер. Нажмите «Сохранить».").to_string(),
+                                    StartupCheck::ServerAhead => tr("A newer database version is on the server. Press Save to fetch it.", "На сервере есть новая версия базы. Нажмите «Сохранить», чтобы получить её.").to_string(),
+                                    StartupCheck::Diverged => tr("The local and server database versions differ. Press Save to compare them.", "Локальная и серверная версии базы различаются. Нажмите «Сохранить», чтобы сравнить их.").to_string(),
                                 };
                                 state.last_error = Some(message.clone());
                                 self.settings.set_sync_state_for(&path, state);
                                 let _ = self.settings.save();
-                                self.error = Some(format!("Проверка синхронизации: {message}"));
+                                self.error = Some(format!("{}: {message}", tr("Synchronization check", "Проверка синхронизации")));
                             }
                             Err(message) => {
                                 state.last_error = Some(message.clone());
                                 self.settings.set_sync_state_for(&path, state);
                                 let _ = self.settings.save();
                                 self.status = if sync_transfer_retryable(&message) {
-                                    "Работа офлайн · синхронизация при запуске не проверена".into()
+                                    tr("Offline · synchronization was not checked at startup", "Работа офлайн · синхронизация при запуске не проверена").into()
                                 } else {
-                                    "Не удалось проверить синхронизацию при запуске".into()
+                                    tr("Could not verify synchronization at startup", "Не удалось проверить синхронизацию при запуске").into()
                                 };
                             }
                         }
@@ -585,7 +612,7 @@ impl PeplosApp {
                         state.last_error = Some(message.clone());
                         self.settings.set_sync_state_for(&path, state);
                         let _ = self.settings.save();
-                        self.error = Some(format!("Проверка синхронизации: {message}"));
+                        self.error = Some(format!("{}: {message}", tr("Synchronization check", "Проверка синхронизации")));
                     }
                 }
                 Event::MasterPasswordChanged => {
@@ -594,7 +621,7 @@ impl PeplosApp {
                         draft.master_password.zeroize();
                         draft.master_password_confirm.zeroize();
                     }
-                    self.status = "Новый мастер-пароль будет применён при сохранении базы".into();
+                    self.status = tr("The new master password will apply when the database is saved", "Новый мастер-пароль будет применён при сохранении базы").into();
                     self.error = None;
                     if let Some(snapshot) = self.snapshot.as_mut() {
                         snapshot.modified = true;
@@ -604,10 +631,10 @@ impl PeplosApp {
                     self.busy = false;
                     self.ftps_test_result = Some(result.clone());
                     match result {
-                        Ok(()) => self.status = "Подключение FTPS работает".into(),
+                        Ok(()) => self.status = tr("FTPS connection works", "Подключение FTPS работает").into(),
                         Err(message) => {
-                            self.status = "Проверка FTPS не пройдена".into();
-                            self.error = Some(format!("Проверка FTPS: {message}"));
+                            self.status = tr("FTPS check failed", "Проверка FTPS не пройдена").into();
+                            self.error = Some(format!("{}: {message}", tr("FTPS check", "Проверка FTPS")));
                         }
                     }
                 }
@@ -626,10 +653,16 @@ impl PeplosApp {
                         self.startup_check_path = None;
                     }
                     self.error = Some(message.clone());
-                    self.status = "Операция не выполнена".into();
+                    self.status = tr("Operation failed", "Операция не выполнена").into();
                 }
             }
         }
+    }
+
+    fn set_language(&mut self, language: Language) {
+        self.settings.language = language;
+        set_current_language(language);
+        let _ = self.settings.save();
     }
 
     fn handle_hotkeys(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
@@ -667,15 +700,15 @@ impl PeplosApp {
                             .is_ok()
                         {
                             self.pending_auto_type = Some(request);
-                            self.status = "Подготавливаю быстрый ввод…".into();
+                            self.status = tr("Preparing autotype…", "Подготавливаю быстрый ввод…").into();
                         } else {
-                            self.error = Some("Не удалось получить пароль записи".into());
+                            self.error = Some(tr("Failed to get the entry password", "Не удалось получить пароль записи").into());
                         }
                     } else {
-                        self.status = "Не найдено другое окно для быстрого ввода".into();
+                        self.status = tr("No other window found for autotype", "Не найдено другое окно для быстрого ввода").into();
                     }
                 }
-                _ => self.status = "Выберите запись для быстрого ввода".into(),
+                _ => self.status = tr("Select an entry for autotype", "Выберите запись для быстрого ввода").into(),
             }
         }
         let editing_dialog_open = self.unlock.is_some()
@@ -748,7 +781,7 @@ impl PeplosApp {
                         .and_then(|s| s.entries.iter().find(|entry| entry.id == id))
                     {
                         ctx.copy_text(entry.username.clone());
-                        self.status = "Логин скопирован".into();
+                        self.status = tr("Login copied", "Логин скопирован").into();
                     }
                 }
             }
@@ -779,8 +812,8 @@ impl PeplosApp {
         }
         let permanent = self.folder_in_recycle_bin(&id);
         if permanent && rfd::MessageDialog::new()
-            .set_title("Удалить папку навсегда")
-            .set_description("Папка, её подпапки и все записи внутри будут удалены из базы. Восстановить их из корзины будет невозможно.")
+            .set_title(tr("Delete folder permanently", "Удалить папку навсегда"))
+            .set_description(tr("The folder, its subfolders and all entries inside will be deleted from the database. Restoring them from the recycle bin will be impossible.", "Папка, её подпапки и все записи внутри будут удалены из базы. Восстановить их из корзины будет невозможно."))
             .set_buttons(rfd::MessageButtons::YesNo)
             .set_level(rfd::MessageLevel::Warning)
             .show() != rfd::MessageDialogResult::Yes
@@ -788,15 +821,15 @@ impl PeplosApp {
             return;
         }
         let (command, status) = if permanent {
-            (Command::DeleteRecycledGroup { id }, "Удаляю папку из корзины…")
+            (Command::DeleteRecycledGroup { id }, tr("Deleting folder from the recycle bin…", "Удаляю папку из корзины…"))
         } else {
-            (Command::MoveGroupToRecycleBin { id }, "Перемещаю папку в корзину…")
+            (Command::MoveGroupToRecycleBin { id }, tr("Moving folder to the recycle bin…", "Перемещаю папку в корзину…"))
         };
         if self.command_tx.send(command).is_ok() {
             self.busy = true;
             self.status = status.into();
         } else {
-            self.error = Some("Не удалось запустить удаление папки".into());
+            self.error = Some(tr("Failed to start deleting the folder", "Не удалось запустить удаление папки").into());
         }
     }
 
@@ -826,7 +859,7 @@ impl PeplosApp {
         let sync = self.database_path.as_deref().and_then(|path| self.sync_request(path));
         let _ = self.command_tx.send(Command::Save { sync });
         self.busy = true;
-        self.status = "Подготавливаю сохранение…".into();
+        self.status = tr("Preparing to save…", "Подготавливаю сохранение…").into();
     }
 
     fn save_database_as(&mut self) {
@@ -840,8 +873,8 @@ impl PeplosApp {
             .and_then(|name| name.to_str())
             .unwrap_or("database.kdbx");
         let Some(mut path) = rfd::FileDialog::new()
-            .set_title("Сохранить базу как")
-            .add_filter("Базы KeePass", &["kdbx"])
+            .set_title(tr("Save database as", "Сохранить базу как"))
+            .add_filter(tr("KeePass databases", "Базы KeePass"), &["kdbx"])
             .set_file_name(file_name)
             .save_file()
         else {
@@ -867,9 +900,9 @@ impl PeplosApp {
             Ok(()) => {
                 self.save_as_sync = inherited_config;
                 self.busy = true;
-                self.status = "Подготавливаю копию базы…".into();
+                self.status = tr("Preparing a copy of the database…", "Подготавливаю копию базы…").into();
             }
-            Err(_) => self.error = Some("Не удалось запустить сохранение копии базы".into()),
+            Err(_) => self.error = Some(tr("Failed to start saving a copy of the database", "Не удалось запустить сохранение копии базы").into()),
         }
     }
 
@@ -877,10 +910,10 @@ impl PeplosApp {
         match self.command_tx.send(Command::CopyPassword { id }) {
             Ok(()) => {
                 self.busy = true;
-                self.status = "Копирую пароль…".into();
+                self.status = tr("Copying password…", "Копирую пароль…").into();
             }
             Err(_) => {
-                self.status = "Не удалось запустить копирование пароля".into();
+                self.status = tr("Failed to start password copying", "Не удалось запустить копирование пароля").into();
             }
         }
     }
@@ -888,8 +921,8 @@ impl PeplosApp {
     fn choose_database(&mut self, path: Option<PathBuf>) {
         let path = path.or_else(|| {
             rfd::FileDialog::new()
-                .set_title("Открыть базу KeePass")
-                .add_filter("Базы KeePass", &["kdbx", "kdb"])
+                .set_title(tr("Open a KeePass database", "Открыть базу KeePass"))
+                .add_filter(tr("KeePass databases", "Базы KeePass"), &["kdbx", "kdb"])
                 .pick_file()
         });
         if let Some(path) = path {
@@ -911,10 +944,10 @@ impl PeplosApp {
     }
 
     fn choose_new_database(&mut self) {
-        let Some(path) = rfd::FileDialog::new().set_title("Создать базу KeePass")
-            .add_filter("Базы KeePass", &["kdbx"]).set_file_name("Peplos.kdbx").save_file() else { return; };
+        let Some(path) = rfd::FileDialog::new().set_title(tr("Create a KeePass database", "Создать базу KeePass"))
+            .add_filter(tr("KeePass databases", "Базы KeePass"), &["kdbx"]).set_file_name("Peplos.kdbx").save_file() else { return; };
         if path.exists() {
-            self.error = Some("Файл уже существует. Выберите другое имя.".into());
+            self.error = Some(tr("The file already exists. Choose another name.", "Файл уже существует. Выберите другое имя.").into());
             return;
         }
         self.error = None;
@@ -948,7 +981,7 @@ impl PeplosApp {
             return;
         }
         if draft.creating && draft.password != draft.confirmation {
-            self.error = Some("Пароли не совпадают".into());
+            self.error = Some(tr("Passwords do not match", "Пароли не совпадают").into());
             return;
         }
         draft.confirmation.zeroize();
@@ -971,7 +1004,7 @@ impl PeplosApp {
         let _ = self.command_tx.send(command);
         self.busy = true;
         self.open_started = Instant::now();
-        self.status = "Подключаюсь к базе…".into();
+        self.status = tr("Connecting to the database…", "Подключаюсь к базе…").into();
     }
 
     fn open_group_editor(&mut self, id: Option<String>, parent_id: Option<String>) {
@@ -1038,7 +1071,7 @@ impl PeplosApp {
 
     fn open_sync_editor(&mut self) {
         let Some(path) = self.database_path.as_deref() else {
-            self.error = Some("Сначала откройте базу данных".into());
+            self.error = Some(tr("Open a database first", "Сначала откройте базу данных").into());
             return;
         };
         let saved = self.settings.sync_for(path);
@@ -1099,6 +1132,7 @@ impl PeplosApp {
         let recents = self.settings.recent_databases.clone();
         let mut open_path = None;
         let mut create = false;
+        let mut language_choice: Option<Language> = None;
         let rect = ui.max_rect();
         ui.allocate_ui_with_layout(rect.size(), Layout::top_down(Align::Min), |ui| {
             ui.vertical_centered(|ui| {
@@ -1109,17 +1143,28 @@ impl PeplosApp {
                 ui.add_space(ui.fonts_mut(|fonts| fonts.row_height(&FontId::proportional(23.0))));
                 ui.add_space(5.0);
                 ui.label(
-                    RichText::new("Откройте базу KDBX 3.1 / 4.0 или создайте новую · AES-256, Twofish, ChaCha20")
+                    RichText::new(tr("Open a KDBX 3.1 / 4.0 database or create a new one · AES-256, Twofish, ChaCha20", "Откройте базу KDBX 3.1 / 4.0 или создайте новую · AES-256, Twofish, ChaCha20"))
                         .size(13.0)
                         .color(MUTED),
                 );
                 ui.add_space(16.0);
-                if filled_button(ui, "Открыть базу KeePass", [172.0, 34.0], ACCENT, WHITE).clicked()
+                if filled_button(ui, tr("Open a KeePass database", "Открыть базу KeePass"), [172.0, 34.0], ACCENT, WHITE).clicked()
                 {
                     open_path = Some(None);
                 }
                 ui.add_space(8.0);
-                if filled_button(ui, "Создать новую базу", [172.0, 34.0], SURFACE_RAISED, WHITE).clicked() { create = true; }
+                if filled_button(ui, tr("Create a new database", "Создать новую базу"), [172.0, 34.0], SURFACE_RAISED, WHITE).clicked() { create = true; }
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("Interface language:", "Язык интерфейса:")).size(12.0).color(MUTED));
+                    let mut selected = current_language();
+                    if ui.radio_value(&mut selected, Language::En, "English").changed() {
+                        language_choice = Some(selected);
+                    }
+                    if ui.radio_value(&mut selected, Language::Ru, "Русский").changed() {
+                        language_choice = Some(selected);
+                    }
+                });
             });
             if !recents.is_empty() {
                 ui.add_space(18.0);
@@ -1134,7 +1179,7 @@ impl PeplosApp {
                         Layout::top_down(Align::Min),
                         |ui| {
                             ui.label(
-                                RichText::new("НЕДАВНИЕ БАЗЫ")
+                                RichText::new(tr("RECENT DATABASES", "НЕДАВНИЕ БАЗЫ"))
                                     .size(10.0)
                                     .strong()
                                     .color(SECONDARY),
@@ -1180,7 +1225,7 @@ impl PeplosApp {
                                                         |ui| {
                                                             if filled_button(
                                                                 ui,
-                                                                "Открыть",
+                                                                tr("Open", "Открыть"),
                                                                 [92.0, 31.0],
                                                                 ACCENT,
                                                                 WHITE,
@@ -1208,6 +1253,9 @@ impl PeplosApp {
             self.choose_database(path);
         }
         if create { self.choose_new_database(); }
+        if let Some(language) = language_choice {
+            self.set_language(language);
+        }
     }
 
     fn show_database(&mut self, parent: &mut egui::Ui) {
@@ -1271,7 +1319,7 @@ impl PeplosApp {
                                 .num_columns(2)
                                 .spacing(Vec2::new(6.0, 4.0))
                                 .show(ui, |ui| {
-                                    if sidebar_create_action(ui, create_width, "Папка", false)
+                                    if sidebar_create_action(ui, create_width, tr("Folder", "Папка"), false)
                                         .clicked()
                                     {
                                         let parent = self
@@ -1280,7 +1328,7 @@ impl PeplosApp {
                                             .unwrap_or_else(|| root.clone());
                                         self.open_group_editor(None, Some(parent));
                                     }
-                                    if sidebar_create_action(ui, create_width, "Ключ", true)
+                                    if sidebar_create_action(ui, create_width, tr("Key", "Ключ"), true)
                                         .clicked()
                                     {
                                         if self.selected_group.is_none() {
@@ -1297,17 +1345,17 @@ impl PeplosApp {
                                 .num_columns(4)
                                 .spacing(Vec2::new(4.0, 2.0))
                                 .show(ui, |ui| {
-                                    if sidebar_icon_action(ui, action_width, 0xf07c, false).on_hover_text("Открыть базу").clicked() { self.choose_database(None); }
-                                    if sidebar_icon_action(ui, action_width, 0xf0c7, self.snapshot.as_ref().is_some_and(|s| s.modified)).on_hover_text("Сохранить").clicked() { self.save_database(); }
-                                    if sidebar_icon_action(ui, action_width, 0xf0c5, false).on_hover_text("Сохранить как").clicked() { self.save_database_as(); }
-                                    if sidebar_icon_action(ui, action_width, 0xf013, false).on_hover_text("Настройки базы").clicked() { self.open_sync_editor(); }
+                                    if sidebar_icon_action(ui, action_width, 0xf07c, false).on_hover_text(tr("Open database", "Открыть базу")).clicked() { self.choose_database(None); }
+                                    if sidebar_icon_action(ui, action_width, 0xf0c7, self.snapshot.as_ref().is_some_and(|s| s.modified)).on_hover_text(tr("Save", "Сохранить")).clicked() { self.save_database(); }
+                                    if sidebar_icon_action(ui, action_width, 0xf0c5, false).on_hover_text(tr("Save As", "Сохранить как")).clicked() { self.save_database_as(); }
+                                    if sidebar_icon_action(ui, action_width, 0xf013, false).on_hover_text(tr("Database settings", "Настройки базы")).clicked() { self.open_sync_editor(); }
                                     ui.end_row();
                                 });
                             ui.painter().text(
                                 egui::pos2(inner_rect.left(), footer_y),
                                 Align2::LEFT_CENTER,
-                                format!("{} папок · {} записей", groups.len(),
-                                    self.snapshot.as_ref().map(|s| s.entries.len()).unwrap_or(0)),
+                                format!("{} {} · {} {}", groups.len(), tr("folders", "папок"),
+                                    self.snapshot.as_ref().map(|s| s.entries.len()).unwrap_or(0), tr("entries", "записей")),
                                 FontId::proportional(12.0),
                                 MUTED,
                             );
@@ -1403,7 +1451,7 @@ impl PeplosApp {
                                                 TextEdit::singleline(&mut self.search)
                                                     .id_salt("vault-search")
                                                     .frame(Frame::NONE)
-                                                    .hint_text("Поиск по названию, логину, адресу или #тегу")
+                                                    .hint_text(tr("Search by title, login, URL or #tag", "Поиск по названию, логину, адресу или #тегу"))
                                                     .align(Align2::LEFT_CENTER)
                                                     .margin(Margin::ZERO),
                                             );
@@ -1432,9 +1480,9 @@ impl PeplosApp {
                                 ui.vertical_centered(|ui| {
                                     ui.label(
                                         RichText::new(if self.search.is_empty() {
-                                            "Здесь пока нет записей"
+                                            tr("No entries here yet", "Здесь пока нет записей")
                                         } else {
-                                            "Ничего не найдено"
+                                            tr("Nothing found", "Ничего не найдено")
                                         })
                                         .size(18.0)
                                         .strong()
@@ -1443,15 +1491,15 @@ impl PeplosApp {
                                     ui.add_space(5.0);
                                     ui.label(
                                         RichText::new(if self.search.is_empty() {
-                                            "Создайте первую запись или выберите другую папку"
+                                            tr("Create the first entry or select another folder", "Создайте первую запись или выберите другую папку")
                                         } else {
-                                            "Попробуйте изменить запрос или очистите его кнопкой справа"
+                                            tr("Try a different query or clear it with the button on the right", "Попробуйте изменить запрос или очистите его кнопкой справа")
                                         })
                                         .size(13.0)
                                         .color(MUTED),
                                     );
                                     ui.add_space(16.0);
-                                    if action_button(ui, "Новая запись", true).clicked()
+                                    if action_button(ui, tr("New entry", "Новая запись"), true).clicked()
                                     {
                                         self.open_entry_editor(None);
                                     }
@@ -1489,11 +1537,11 @@ impl PeplosApp {
                                 })).truncate()).on_hover_text(&self.status);
                             }
                             if self.snapshot.as_ref().is_some_and(|s| s.modified) {
-                                ui.label(RichText::new("Несохранённые изменения").size(12.0).color(GOLD));
+                                ui.label(RichText::new(tr("Unsaved changes", "Несохранённые изменения")).size(12.0).color(GOLD));
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(
-                                    RichText::new("Ctrl+V ввод   ·   Ctrl+C пароль   ·   Ctrl+B логин")
+                                    RichText::new(tr("Ctrl+V type   ·   Ctrl+C password   ·   Ctrl+B login", "Ctrl+V ввод   ·   Ctrl+C пароль   ·   Ctrl+B логин"))
                                         .size(12.0)
                                         .color(MUTED),
                                 );
@@ -1511,7 +1559,7 @@ impl PeplosApp {
             .as_ref()
             .and_then(|path| path.file_name())
             .and_then(|name| name.to_str())
-            .unwrap_or("База данных")
+            .unwrap_or(tr("Database", "База данных"))
             .to_owned();
         let root_id = self
             .snapshot
@@ -1849,15 +1897,15 @@ impl PeplosApp {
             visuals.widgets.hovered.corner_radius = CornerRadius::same(5);
             visuals.widgets.active.corner_radius = CornerRadius::same(5);
             visuals.widgets.open.corner_radius = CornerRadius::same(5);
-            if ui.button("Редактировать папку  ·  F2").clicked() {
+            if ui.button(tr("Edit folder  ·  F2", "Редактировать папку  ·  F2")).clicked() {
                 self.open_group_editor(Some(group.id.clone()), None);
                 ui.close();
             }
-            if ui.button("Новая подпапка").clicked() {
+            if ui.button(tr("New subfolder", "Новая подпапка")).clicked() {
                 self.open_group_editor(None, Some(group.id.clone()));
                 ui.close();
             }
-            if ui.button("Новая запись здесь").clicked() {
+            if ui.button(tr("New entry here", "Новая запись здесь")).clicked() {
                 self.selected_group = Some(group.id.clone());
                 self.open_entry_editor(None);
                 ui.close();
@@ -1870,11 +1918,11 @@ impl PeplosApp {
                     other.is_recycle_bin && other.parent_id == group.parent_id
                         && vault::is_recycle_bin_name(&other.title)
                 });
-            if duplicate_bin && ui.add_enabled(!self.busy, egui::Button::new("Объединить корзины здесь")).clicked() {
+            if duplicate_bin && ui.add_enabled(!self.busy, egui::Button::new(tr("Merge recycle bins here", "Объединить корзины здесь"))).clicked() {
                 ui.close();
                 let confirmed = rfd::MessageDialog::new()
-                    .set_title("Объединить корзины")
-                    .set_description("Перенести записи и подпапки из активной корзины в выбранную папку? Выбранная папка станет корзиной, а опустевшая папка будет убрана.")
+                    .set_title(tr("Merge recycle bins", "Объединить корзины"))
+                    .set_description(tr("Move entries and subfolders from the active recycle bin to the selected folder? The selected folder will become the recycle bin and the emptied folder will be removed.", "Перенести записи и подпапки из активной корзины в выбранную папку? Выбранная папка станет корзиной, а опустевшая папка будет убрана."))
                     .set_buttons(rfd::MessageButtons::YesNo)
                     .show() == rfd::MessageDialogResult::Yes;
                 if confirmed {
@@ -1884,18 +1932,18 @@ impl PeplosApp {
                         self.selected_group = Some(group.id.clone());
                         self.selected_entry = None;
                         self.busy = true;
-                        self.status = "Объединяю корзины…".into();
+                        self.status = tr("Merging recycle bins…", "Объединяю корзины…").into();
                     } else {
-                        self.error = Some("Не удалось запустить объединение корзин".into());
+                        self.error = Some(tr("Failed to start merging recycle bins", "Не удалось запустить объединение корзин").into());
                     }
                 }
             }
             if !is_root && !group.is_recycle_bin {
                 ui.separator();
                 let label = if self.folder_in_recycle_bin(&group.id) {
-                    "Удалить навсегда  ·  Del"
+                    tr("Delete permanently  ·  Del", "Удалить навсегда  ·  Del")
                 } else {
-                    "В корзину  ·  Del"
+                    tr("Move to recycle bin  ·  Del", "В корзину  ·  Del")
                 };
                 if ui.add_enabled(!self.busy, egui::Button::new(label)).clicked() {
                     self.delete_folder(group.id.clone());
@@ -1991,7 +2039,7 @@ impl PeplosApp {
                     ui.allocate_exact_size(Vec2::new(text_width, row_height), egui::Sense::click());
                 let values = [
                     if entry.title.is_empty() {
-                        "Без названия"
+                        tr("Untitled", "Без названия")
                     } else {
                         entry.title.as_str()
                     },
@@ -2036,7 +2084,7 @@ impl PeplosApp {
                         icon_action_with_enabled(ui, 0xf044, 16.0, 26.0, SECONDARY, !dialog_open);
                     if !dialog_open
                         && edit
-                            .on_hover_text("Редактировать запись и значок")
+                            .on_hover_text(tr("Edit entry and icon", "Редактировать запись и значок"))
                             .clicked()
                     {
                         self.selected_entry = Some(entry.id.clone());
@@ -2046,7 +2094,7 @@ impl PeplosApp {
                         icon_action_with_enabled(ui, 0xf0c5, 16.0, 26.0, SECONDARY, !dialog_open);
                     if !dialog_open
                         && copy_password
-                            .on_hover_text("Скопировать пароль · Ctrl+C")
+                            .on_hover_text(tr("Copy password · Ctrl+C", "Скопировать пароль · Ctrl+C"))
                             .clicked()
                     {
                         self.selected_entry = Some(entry.id.clone());
@@ -2056,12 +2104,12 @@ impl PeplosApp {
                         icon_action_with_enabled(ui, 0xf007, 16.0, 26.0, SECONDARY, !dialog_open);
                     if !dialog_open
                         && copy_login
-                            .on_hover_text("Скопировать логин · Ctrl+B")
+                            .on_hover_text(tr("Copy login · Ctrl+B", "Скопировать логин · Ctrl+B"))
                             .clicked()
                     {
                         self.selected_entry = Some(entry.id.clone());
                         ui.ctx().copy_text(entry.username.clone());
-                        self.status = "Логин скопирован".into();
+                        self.status = tr("Login copied", "Логин скопирован").into();
                     }
                 });
             },
@@ -2085,7 +2133,7 @@ impl PeplosApp {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(
                         RichText::new(if entry.title.is_empty() {
-                            "Без названия"
+                            tr("Untitled", "Без названия")
                         } else {
                             &entry.title
                         })
@@ -2108,7 +2156,7 @@ impl PeplosApp {
     fn show_unlock_dialog(&mut self, ctx: &egui::Context) {
         let mut submit = false;
         let mut cancel = false;
-        egui::Window::new("ОТКРЫТЬ БАЗУ")
+        egui::Window::new(tr("OPEN DATABASE", "ОТКРЫТЬ БАЗУ"))
             .id(egui::Id::unique("unlock_database"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .collapsible(false)
@@ -2123,7 +2171,7 @@ impl PeplosApp {
                     .inner_margin(Margin::ZERO),
             )
             .show(ctx, |ui| {
-                modal_header(ui, if self.unlock.as_ref().is_some_and(|d| d.creating) { "СОЗДАТЬ БАЗУ" } else { "ОТКРЫТЬ БАЗУ" });
+                modal_header(ui, if self.unlock.as_ref().is_some_and(|d| d.creating) { tr("CREATE DATABASE", "СОЗДАТЬ БАЗУ") } else { tr("OPEN DATABASE", "ОТКРЫТЬ БАЗУ") });
                 Frame::new()
                     .fill(Color32::TRANSPARENT)
                     .inner_margin(Margin::symmetric(22, 14))
@@ -2147,7 +2195,7 @@ impl PeplosApp {
                                 );
                             });
                         ui.add_space(18.0);
-                        ui.label(RichText::new("Пароль").size(12.0).color(SECONDARY));
+                        ui.label(RichText::new(tr("Password", "Пароль")).size(12.0).color(SECONDARY));
                         let available = ui.available_width();
                         // While the database is being unlocked (and possibly
                         // synchronized), keep the field disabled so the master
@@ -2158,7 +2206,7 @@ impl PeplosApp {
                                     [available, 42.0],
                                     TextEdit::singleline(&mut draft.password)
                                         .password(true)
-                                        .hint_text("Введите мастер-пароль")
+                                        .hint_text(tr("Enter the master password", "Введите мастер-пароль"))
                                         .margin(Margin::symmetric(13, 10)),
                                 )
                             })
@@ -2174,34 +2222,34 @@ impl PeplosApp {
                         }
                         ui.add_space(8.0);
                         if draft.creating {
-                            ui.label(RichText::new("Повторите мастер-пароль").size(12.0).color(SECONDARY));
-                            ui.add_sized([available, 42.0], TextEdit::singleline(&mut draft.confirmation).password(true).hint_text("Повторите пароль"));
+                            ui.label(RichText::new(tr("Repeat the master password", "Повторите мастер-пароль")).size(12.0).color(SECONDARY));
+                            ui.add_sized([available, 42.0], TextEdit::singleline(&mut draft.confirmation).password(true).hint_text(tr("Repeat password", "Повторите пароль")));
                             ui.add_space(12.0);
-                            ui.label(RichText::new("Алгоритм шифрования").size(12.0).color(SECONDARY));
+                            ui.label(RichText::new(tr("Encryption algorithm", "Алгоритм шифрования")).size(12.0).color(SECONDARY));
                             egui::ComboBox::from_id_salt("new_database_cipher")
                                 .selected_text(match draft.encryption {
-                                    EncryptionAlgorithm::AesRijndael => "AES-256 (рекомендуется)",
-                                    EncryptionAlgorithm::Twofish => "Twofish (для KeePass нужен плагин)",
+                                    EncryptionAlgorithm::AesRijndael => tr("AES-256 (recommended)", "AES-256 (рекомендуется)"),
+                                    EncryptionAlgorithm::Twofish => tr("Twofish (requires a KeePass plugin)", "Twofish (для KeePass нужен плагин)"),
                                     EncryptionAlgorithm::ChaCha20 => "ChaCha20",
                                 })
                                 .width(available - 24.0)
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut draft.encryption, EncryptionAlgorithm::AesRijndael, "AES-256 (рекомендуется)");
-                                    ui.selectable_value(&mut draft.encryption, EncryptionAlgorithm::Twofish, "Twofish (для KeePass нужен плагин)");
+                                    ui.selectable_value(&mut draft.encryption, EncryptionAlgorithm::AesRijndael, tr("AES-256 (recommended)", "AES-256 (рекомендуется)"));
+                                    ui.selectable_value(&mut draft.encryption, EncryptionAlgorithm::Twofish, tr("Twofish (requires a KeePass plugin)", "Twofish (для KeePass нужен плагин)"));
                                     ui.selectable_value(&mut draft.encryption, EncryptionAlgorithm::ChaCha20, "ChaCha20");
                                 });
                         }
                         if !draft.creating { ui.horizontal(|ui| {
                             if ui
                                 .button(if draft.key_file.is_some() {
-                                    "Заменить файл-ключ"
+                                    tr("Replace key file", "Заменить файл-ключ")
                                 } else {
-                                    "Добавить файл-ключ"
+                                    tr("Add key file", "Добавить файл-ключ")
                                 })
                                 .clicked()
                             {
                                 if let Some(path) = rfd::FileDialog::new()
-                                    .set_title("Выбрать файл-ключ")
+                                    .set_title(tr("Choose a key file", "Выбрать файл-ключ"))
                                     .pick_file()
                                 {
                                     draft.key_file = Some(path);
@@ -2212,7 +2260,7 @@ impl PeplosApp {
                                     RichText::new(
                                         path.file_name()
                                             .and_then(|n| n.to_str())
-                                            .unwrap_or("Файл выбран"),
+                                            .unwrap_or(tr("File selected", "Файл выбран")),
                                     )
                                     .size(11.0)
                                     .color(MUTED),
@@ -2224,16 +2272,16 @@ impl PeplosApp {
                             ui.horizontal(|ui| {
                                 if self.sync_in_flight { spinning_sync_icon(ui, GOLD); }
                                 else { ui.spinner(); }
-                                ui.label(RichText::new(if self.sync_in_flight { "Синхронизация…" } else { "Проверяю мастер-ключ…" }).color(SECONDARY));
+                                ui.label(RichText::new(if self.sync_in_flight { tr("Syncing…", "Синхронизация…") } else { tr("Verifying the master key…", "Проверяю мастер-ключ…") }).color(SECONDARY));
                             });
                         } else {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if filled_button(ui, if draft.creating { "Создать" } else { "Открыть" }, [115.0, 38.0], ACCENT, WHITE)
+                                if filled_button(ui, if draft.creating { tr("Create", "Создать") } else { tr("Open", "Открыть") }, [115.0, 38.0], ACCENT, WHITE)
                                     .clicked()
                                 {
                                     submit = true;
                                 }
-                                if filled_button(ui, "Отмена", [100.0, 38.0], SURFACE, WHITE)
+                                if filled_button(ui, tr("Cancel", "Отмена"), [100.0, 38.0], SURFACE, WHITE)
                                     .clicked()
                                 {
                                     cancel = true;
@@ -2256,9 +2304,9 @@ impl PeplosApp {
         let mut save = false;
         let mut cancel = false;
         let dialog_title = if self.group_editor.as_ref().is_some_and(|d| d.id.is_some()) {
-            "ПАПКА"
+            tr("FOLDER", "ПАПКА")
         } else {
-            "НОВАЯ ПАПКА"
+            tr("NEW FOLDER", "НОВАЯ ПАПКА")
         };
         let dialog_height = (ctx.content_rect().height() - 88.0).clamp(420.0, 560.0);
         let icon_list_height = (dialog_height - 350.0).max(72.0);
@@ -2286,12 +2334,12 @@ impl PeplosApp {
                             return;
                         };
                         ui.add_space(3.0);
-                        ui.label(RichText::new("Название").size(12.0).color(SECONDARY));
+                        ui.label(RichText::new(tr("Title", "Название")).size(12.0).color(SECONDARY));
                         let width = ui.available_width();
                         ui.add_sized(
                             [width, 40.0],
                             TextEdit::singleline(&mut draft.title)
-                                .hint_text("Например, Работа")
+                                .hint_text(tr("For example, Work", "Например, Работа"))
                                 .margin(Margin::symmetric(12, 9)),
                         );
                         ui.add_space(15.0);
@@ -2313,16 +2361,16 @@ impl PeplosApp {
                             }
                             if ui
                                 .button(if draft.icon_png.is_some() {
-                                    "Заменить картинку"
+                                    tr("Replace image", "Заменить картинку")
                                 } else {
-                                    "Добавить картинку"
+                                    tr("Add image", "Добавить картинку")
                                 })
                                 .clicked()
                             {
                                 if let Some(path) = rfd::FileDialog::new()
-                                    .set_title("Изображение значка папки")
+                                    .set_title(tr("Folder icon image", "Изображение значка папки"))
                                     .add_filter(
-                                        "Изображения",
+                                        tr("Images", "Изображения"),
                                         &["png", "jpg", "jpeg", "bmp", "ico"],
                                     )
                                     .pick_file()
@@ -2339,13 +2387,13 @@ impl PeplosApp {
                                         }
                                         Err(error) => {
                                             self.error = Some(format!(
-                                                "Значок не удалось загрузить: {error}"
+                                                "{}: {error}", tr("Failed to load icon", "Значок не удалось загрузить")
                                             ))
                                         }
                                     }
                                 }
                             }
-                            if draft.icon_png.is_some() && ui.button("Стандартный значок").clicked()
+                            if draft.icon_png.is_some() && ui.button(tr("Standard icon", "Стандартный значок")).clicked()
                             {
                                 draft.icon_png = None;
                                 draft.icon_changed = true;
@@ -2353,7 +2401,7 @@ impl PeplosApp {
                         });
                         ui.add_space(10.0);
                         ui.label(
-                            RichText::new("СТАНДАРТНЫЕ ЗНАЧКИ KEEPASS")
+                            RichText::new(tr("STANDARD KEEPASS ICONS", "СТАНДАРТНЫЕ ЗНАЧКИ KEEPASS"))
                                 .size(10.0)
                                 .strong()
                                 .color(SECONDARY),
@@ -2396,7 +2444,7 @@ impl PeplosApp {
                                             );
                                             if response
                                                 .on_hover_text(format!(
-                                                    "Значок KeePass №{}",
+                                                    "{}{}", tr("KeePass icon #", "Значок KeePass №"),
                                                     id + 1
                                                 ))
                                                 .clicked()
@@ -2415,12 +2463,12 @@ impl PeplosApp {
                             });
                         ui.add_space(12.0);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if filled_button(ui, "Сохранить", [112.0, 38.0], ACCENT, WHITE)
+                            if filled_button(ui, tr("Save", "Сохранить"), [112.0, 38.0], ACCENT, WHITE)
                                 .clicked()
                             {
                                 save = true;
                             }
-                            if filled_button(ui, "Отмена", [95.0, 38.0], SURFACE, WHITE).clicked()
+                            if filled_button(ui, tr("Cancel", "Отмена"), [95.0, 38.0], SURFACE, WHITE).clicked()
                             {
                                 cancel = true;
                             }
@@ -2433,7 +2481,7 @@ impl PeplosApp {
         if save {
             if let Some(mut draft) = self.group_editor.take() {
                 if draft.title.trim().is_empty() {
-                    self.error = Some("Введите название папки".into());
+                    self.error = Some(tr("Enter a folder name", "Введите название папки").into());
                     self.group_editor = Some(draft);
                     return;
                 }
@@ -2476,9 +2524,9 @@ impl PeplosApp {
         let in_recycle_bin = editing && self.entry_editor.as_ref()
             .is_some_and(|draft| self.folder_in_recycle_bin(&draft.group_id));
         let dialog_title = if editing {
-            "РЕДАКТИРОВАТЬ ЗАПИСЬ"
+            tr("EDIT ENTRY", "РЕДАКТИРОВАТЬ ЗАПИСЬ")
         } else {
-            "НОВАЯ ЗАПИСЬ"
+            tr("NEW ENTRY", "НОВАЯ ЗАПИСЬ")
         };
         let dialog_height = (ctx.content_rect().height() - 44.0).clamp(460.0, 560.0);
         egui::Window::new(dialog_title)
@@ -2512,20 +2560,20 @@ impl PeplosApp {
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 5.0;
 
-                                ui.label(RichText::new("Название").size(11.5).color(SECONDARY));
+                                ui.label(RichText::new(tr("Title", "Название")).size(11.5).color(SECONDARY));
                                 ui.horizontal(|ui| {
                                     let width = (ui.available_width() - 46.0).max(100.0);
                                     ui.add_sized(
                                         [width, 37.0],
                                         TextEdit::singleline(&mut draft.title)
-                                            .hint_text("Почта, сервер, приложение")
+                                            .hint_text(tr("Mail, server, application", "Почта, сервер, приложение"))
                                             .margin(Margin::symmetric(12, 8)),
                                     );
                                     if icon_action(ui, 0xf044, 17.0, 36.0, SECONDARY)
-                                        .on_hover_text("Выбрать значок записи")
+                                        .on_hover_text(tr("Choose an entry icon", "Выбрать значок записи"))
                                         .clicked()
                                     {
-                                        match choose_icon_image("Изображение значка записи")
+                                        match choose_icon_image(tr("Entry icon image", "Изображение значка записи"))
                                         {
                                             Ok(Some(bytes)) => {
                                                 draft.icon_png = Some(bytes);
@@ -2535,24 +2583,24 @@ impl PeplosApp {
                                             Ok(None) => {}
                                             Err(error) => {
                                                 self.error = Some(format!(
-                                                    "Значок не удалось загрузить: {error}"
+                                                    "{}: {error}", tr("Failed to load icon", "Значок не удалось загрузить")
                                                 ));
                                             }
                                         }
                                     }
                                 });
 
-                                form_field(ui, "Логин", &mut draft.username, "Имя пользователя");
-                                ui.label(RichText::new("Пароль").size(11.5).color(SECONDARY));
+                                form_field(ui, tr("Login", "Логин"), &mut draft.username, tr("Username", "Имя пользователя"));
+                                ui.label(RichText::new(tr("Password", "Пароль")).size(11.5).color(SECONDARY));
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     let width = (ui.available_width() - 80.0).max(100.0);
                                     let password_hint = if draft.password_loading {
-                                        "Загружается пароль…"
+                                        tr("Loading password…", "Загружается пароль…")
                                     } else if draft.id.is_some() && draft.password.is_empty() {
-                                        "Оставьте пустым, чтобы не менять"
+                                        tr("Leave empty to keep the current one", "Оставьте пустым, чтобы не менять")
                                     } else {
-                                        "Пароль"
+                                        tr("Password", "Пароль")
                                     };
                                     ui.add_sized(
                                         [width, 37.0],
@@ -2564,16 +2612,16 @@ impl PeplosApp {
                                     let eye = if draft.show_password { 0xf070 } else { 0xf06e };
                                     if icon_action(ui, eye, 15.0, 34.0, SECONDARY)
                                         .on_hover_text(if draft.show_password {
-                                            "Скрыть пароль"
+                                            tr("Hide password", "Скрыть пароль")
                                         } else {
-                                            "Показать пароль"
+                                            tr("Show password", "Показать пароль")
                                         })
                                         .clicked()
                                     {
                                         draft.show_password = !draft.show_password;
                                     }
                                     if icon_action(ui, 0xf084, 16.0, 34.0, SECONDARY)
-                                        .on_hover_text("Сгенерировать пароль · 12 символов")
+                                        .on_hover_text(tr("Generate password · 12 chars", "Сгенерировать пароль · 12 символов"))
                                         .clicked()
                                     {
                                         match generate_password() {
@@ -2584,35 +2632,35 @@ impl PeplosApp {
                                             }
                                             Err(error) => {
                                                 self.error = Some(format!(
-                                                    "Не удалось сгенерировать пароль: {error}"
+                                                    "{}: {error}", tr("Failed to generate a password", "Не удалось сгенерировать пароль")
                                                 ));
                                             }
                                         }
                                     }
                                 });
                                 if draft.id.is_some() {
-                                    ui.checkbox(&mut draft.clear_password, "Очистить пароль");
+                                    ui.checkbox(&mut draft.clear_password, tr("Clear password", "Очистить пароль"));
                                 }
-                                form_field(ui, "Адрес", &mut draft.url, "https://example.com");
+                                form_field(ui, tr("URL", "Адрес"), &mut draft.url, "https://example.com");
                                 ui.label(RichText::new("Notes").size(11.5).color(SECONDARY));
                                 let width = ui.available_width();
                                 ui.add_sized(
                                     [width, 66.0],
                                     TextEdit::multiline(&mut draft.notes)
-                                        .hint_text("Дополнительные заметки")
+                                        .hint_text(tr("Additional notes", "Дополнительные заметки"))
                                         .desired_rows(3)
                                         .margin(Margin::symmetric(12, 8)),
                                 );
                                 ui.add_space(8.0);
                                 form_field(
                                     ui,
-                                    "Теги",
+                                    tr("Tags", "Теги"),
                                     &mut draft.tags_input,
-                                    "Например: работа, финансы",
+                                    tr("For example: work, finances", "Например: работа, финансы"),
                                 );
                                 ui.label(
                                     RichText::new(
-                                        "Разделяйте теги запятой. Поиск по всем папкам: #тег",
+                                        tr("Separate tags with commas. Search all folders: #tag", "Разделяйте теги запятой. Поиск по всем папкам: #тег"),
                                     )
                                     .size(10.5)
                                     .color(MUTED),
@@ -2621,25 +2669,25 @@ impl PeplosApp {
                                 ui.separator();
                                 ui.add_space(12.0);
                                 ui.label(
-                                    RichText::new("СВЕДЕНИЯ О ЗАПИСИ").size(14.0).color(SECONDARY),
+                                    RichText::new(tr("ENTRY DETAILS", "СВЕДЕНИЯ О ЗАПИСИ")).size(14.0).color(SECONDARY),
                                 );
                                 ui.add_space(10.0);
                                 ui.columns(2, |columns| {
-                                    entry_metadata_field(&mut columns[0], "Создана", &format_entry_time(draft.creation_time), true);
-                                    entry_metadata_field(&mut columns[1], "Изменена", &format_entry_time(draft.last_modification_time), true);
+                                    entry_metadata_field(&mut columns[0], tr("Created", "Создана"), &format_entry_time(draft.creation_time), true);
+                                    entry_metadata_field(&mut columns[1], tr("Modified", "Изменена"), &format_entry_time(draft.last_modification_time), true);
                                 });
                                 ui.add_space(6.0);
                                 entry_metadata_field(
                                     ui,
-                                    "Обращений",
+                                    tr("Uses", "Обращений"),
                                     &draft.usage_count.to_string(),
                                     false,
                                 );
                                 if draft.icon_png.is_some()
                                 && ui
-                                    .small_button("Убрать индивидуальный значок")
+                                    .small_button(tr("Remove custom icon", "Убрать индивидуальный значок"))
                                     .on_hover_text(
-                                        "Использовать значок родительской папки для этой записи",
+                                        tr("Use the parent folder icon for this entry", "Использовать значок родительской папки для этой записи"),
                                     )
                                     .clicked()
                             {
@@ -2650,21 +2698,21 @@ impl PeplosApp {
 
                         ui.add_space(7.0);
                         ui.horizontal(|ui| {
-                            if filled_button(ui, "Сохранить", [105.0, 36.0], ACCENT, WHITE)
+                            if filled_button(ui, tr("Save", "Сохранить"), [105.0, 36.0], ACCENT, WHITE)
                                 .clicked()
                             {
                                 save = true;
                             }
-                            if filled_button(ui, "Отмена", [90.0, 36.0], SURFACE, WHITE).clicked()
+                            if filled_button(ui, tr("Cancel", "Отмена"), [90.0, 36.0], SURFACE, WHITE).clicked()
                             {
                                 cancel = true;
                             }
                             if editing {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     let (label, width) = if in_recycle_bin {
-                                        ("Удалить навсегда", 148.0)
+                                        (tr("Delete permanently", "Удалить навсегда"), 148.0)
                                     } else {
-                                        ("Удалить", 100.0)
+                                        (tr("Delete", "Удалить"), 100.0)
                                     };
                                     if filled_button(ui, label, [width, 36.0], SURFACE, Color32::from_rgb(224, 130, 123)).clicked() {
                                         delete = true;
@@ -2676,9 +2724,9 @@ impl PeplosApp {
             });
         if delete {
             let (title, description) = if in_recycle_bin {
-                ("Удалить запись навсегда", "Окончательно удалить эту запись из базы? Восстановить её из корзины будет невозможно.")
+                (tr("Delete entry permanently", "Удалить запись навсегда"), tr("Permanently delete this entry? It cannot be restored from the recycle bin.", "Окончательно удалить эту запись из базы? Восстановить её из корзины будет невозможно."))
             } else {
-                ("Удалить запись", "Переместить запись в корзину? Несохранённые изменения в этом окне будут потеряны.")
+                (tr("Delete entry", "Удалить запись"), tr("Move the entry to the recycle bin? Unsaved changes in this window will be lost.", "Переместить запись в корзину? Несохранённые изменения в этом окне будут потеряны."))
             };
             let confirmed = rfd::MessageDialog::new()
                 .set_title(title)
@@ -2698,12 +2746,12 @@ impl PeplosApp {
                         self.selected_entry = None;
                         self.busy = true;
                         self.status = if in_recycle_bin {
-                            "Удаляю запись из корзины…".into()
+                            tr("Deleting entry from the recycle bin…", "Удаляю запись из корзины…").into()
                         } else {
-                            "Перемещаю запись в корзину…".into()
+                            tr("Moving entry to the recycle bin…", "Перемещаю запись в корзину…").into()
                         };
                     } else {
-                        self.error = Some("Не удалось запустить удаление записи".into());
+                        self.error = Some(tr("Failed to start deleting the entry", "Не удалось запустить удаление записи").into());
                     }
                 }
             }
@@ -2714,7 +2762,7 @@ impl PeplosApp {
         if save {
             if let Some(mut draft) = self.entry_editor.take() {
                 if draft.title.trim().is_empty() {
-                    self.error = Some("У записи должно быть название".into());
+                    self.error = Some(tr("An entry must have a title", "У записи должно быть название").into());
                     self.entry_editor = Some(draft);
                     return;
                 }
@@ -2773,40 +2821,40 @@ impl PeplosApp {
                 .shadow(popup_shadow()))
             .show(ctx, |ui| {
                 ui.set_width(width);
-                ui.heading("Сравнение записей");
-                ui.label(format!("Записей на рассмотрении: {}", conflict.remaining));
+                ui.heading(tr("Compare entries", "Сравнение записей"));
+                ui.label(format!("{}: {}", tr("Entries to review", "Записей на рассмотрении"), conflict.remaining));
                 if let (Some(local), Some(server)) = (&conflict.local, &conflict.server) {
                     if local.password.as_str() != server.password.as_str() {
-                        ui.label(RichText::new("В этой записи различаются пароли.").color(GOLD));
+                        ui.label(RichText::new(tr("The passwords of this entry differ.", "В этой записи различаются пароли.")).color(GOLD));
                     }
                 }
-                ui.checkbox(&mut self.show_conflict_secrets, "Показать пароли и защищённые поля");
+                ui.checkbox(&mut self.show_conflict_secrets, tr("Show passwords and protected fields", "Показать пароли и защищённые поля"));
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .max_height((ctx.content_rect().height() * 0.52).min(480.0))
                     .id_salt("compared_entry_details")
                     .show(ui, |ui| {
                         ui.columns(2, |columns| {
-                            conflict_entry(&mut columns[0], "А · Локальная версия", conflict.local.as_ref(),
+                            conflict_entry(&mut columns[0], tr("A · Local version", "А · Локальная версия"), conflict.local.as_ref(),
                                 &conflict.local_folder, self.show_conflict_secrets);
-                            conflict_entry(&mut columns[1], "Б · Версия на сервере", conflict.server.as_ref(),
+                            conflict_entry(&mut columns[1], tr("B · Server version", "Б · Версия на сервере"), conflict.server.as_ref(),
                                 &conflict.server_folder, self.show_conflict_secrets);
                         });
                     });
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    if filled_button(ui, "Оставить А", [110.0, 36.0], ACCENT, WHITE).clicked() {
+                    if filled_button(ui, tr("Keep A", "Оставить А"), [110.0, 36.0], ACCENT, WHITE).clicked() {
                         decision = Some(Decision::Local);
                     }
-                    if filled_button(ui, "Принять Б", [110.0, 36.0], ACCENT, WHITE).clicked() {
+                    if filled_button(ui, tr("Take B", "Принять Б"), [110.0, 36.0], ACCENT, WHITE).clicked() {
                         decision = Some(Decision::Server);
                     }
                     if ui.add_enabled(conflict.local.is_some() && conflict.server.is_some(),
-                        egui::Button::new("Сохранить А и Б").min_size(egui::vec2(132.0, 36.0))).clicked()
+                        egui::Button::new(tr("Keep both A and B", "Сохранить А и Б")).min_size(egui::vec2(132.0, 36.0))).clicked()
                     {
                         decision = Some(Decision::Both);
                     }
-                    if filled_button(ui, "Позже", [78.0, 36.0], SURFACE, WHITE).clicked() {
+                    if filled_button(ui, tr("Later", "Позже"), [78.0, 36.0], SURFACE, WHITE).clicked() {
                         decision = Some(Decision::Later);
                     }
                 });
@@ -2826,6 +2874,7 @@ impl PeplosApp {
         let mut cancel = false;
         let mut test_connection = false;
         let mut change_master_password = false;
+        let mut language_change: Option<Language> = None;
         let path = self.database_path.clone();
         let state = path.as_deref().and_then(|p| self.settings.sync_state_for(p)).cloned().unwrap_or_default();
         let local_hash = path.as_deref().and_then(|p| file_sha256(p).ok());
@@ -2834,9 +2883,9 @@ impl PeplosApp {
         let file_name = path.as_deref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("—").to_string();
         let last_sync = state.last_success.and_then(|seconds| chrono::DateTime::from_timestamp(seconds as i64, 0))
             .map(|time| time.with_timezone(&chrono::Local).format("%d.%m.%Y %H:%M").to_string())
-            .unwrap_or_else(|| "Ещё не было".into());
+            .unwrap_or_else(|| tr("Never yet", "Ещё не было").into());
         let dialog_height = (ctx.content_rect().height() - 20.0).clamp(430.0, 760.0);
-        egui::Window::new("НАСТРОЙКИ БАЗЫ")
+        egui::Window::new(tr("DATABASE SETTINGS", "НАСТРОЙКИ БАЗЫ"))
             .id(egui::Id::unique("sync_settings"))
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .collapsible(false)
@@ -2858,7 +2907,7 @@ impl PeplosApp {
                     ui.set_width(184.0);
                     ui.set_min_height(dialog_height - 24.0);
                     ui.add_space(12.0);
-                    for (tab, label, icon) in [(SettingsTab::Overview, "Обзор", 0xf06e), (SettingsTab::Connection, "Подключение FTPS", 0xf0ac), (SettingsTab::Security, "Безопасность", 0xf023)] {
+                    for (tab, label, icon) in [(SettingsTab::Overview, tr("Overview", "Обзор"), 0xf06e), (SettingsTab::Connection, tr("FTPS connection", "Подключение FTPS"), 0xf0ac), (SettingsTab::Security, tr("Security", "Безопасность"), 0xf023)] {
                         let selected = self.settings_tab == tab;
                         if settings_nav_button(ui, label, icon, selected).clicked() {
                             self.settings_tab = tab;
@@ -2891,57 +2940,68 @@ impl PeplosApp {
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 7.0;
                                 if self.settings_tab == SettingsTab::Overview {
-                                    ui.heading("Состояние синхронизации");
+                                    ui.heading(tr("Synchronization status", "Состояние синхронизации"));
                                     ui.add_space(8.0);
                                     let connected = draft.enabled && !draft.host.trim().is_empty() && draft.already_has_password;
-                                    let headline = if !draft.enabled { "Синхронизация выключена" } else if !connected { "Подключение не настроено" } else if state.last_error.is_some() { "Требуется внимание" } else if self.startup_check_in_flight && self.startup_check_path.as_deref() == path.as_deref() { "Проверяю синхронизацию на сервере…" } else if self.busy && self.status.contains("синхронизац") { "Выполняется синхронизация…" } else if pending { "Есть изменения для отправки" } else { "БД синхронизирована" };
+                                    let headline = if !draft.enabled { tr("Synchronization is off", "Синхронизация выключена") } else if !connected { tr("Connection not configured", "Подключение не настроено") } else if state.last_error.is_some() { tr("Attention required", "Требуется внимание") } else if self.startup_check_in_flight && self.startup_check_path.as_deref() == path.as_deref() { tr("Checking synchronization on the server…", "Проверяю синхронизацию на сервере…") } else if self.busy && self.status.contains(tr("synchroniz", "синхронизац")) { tr("Syncing…", "Выполняется синхронизация…") } else if pending { tr("There are changes to upload", "Есть изменения для отправки") } else { tr("Database synced", "БД синхронизирована") };
                                     Frame::new().fill(SURFACE).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(16)).show(ui, |ui| {
                                         ui.label(RichText::new(headline).size(18.0).strong().color(if pending || state.last_error.is_some() { GOLD } else { WHITE }));
                                         ui.add_space(8.0);
-                                        ui.label(format!("Подключение: {}", if connected { "настроено" } else { "не настроено" }));
-                                        ui.label(format!("Синхронизация при сохранении: {}", if draft.enabled { "включена" } else { "выключена" }));
-                                        ui.label(format!("Последняя успешная синхронизация: {last_sync}"));
+                                        ui.label(format!("{}: {}", tr("Connection", "Подключение"), if connected { tr("configured", "настроено") } else { tr("not configured", "не настроено") }));
+                                        ui.label(format!("{}: {}", tr("Sync on save", "Синхронизация при сохранении"), if draft.enabled { tr("enabled", "включена") } else { tr("disabled", "выключена") }));
+                                        ui.label(format!("{}: {last_sync}", tr("Last successful synchronization", "Последняя успешная синхронизация")));
                                     });
                                     ui.add_space(14.0);
-                                    ui.label(RichText::new("СИНХРОНИЗИРУЕМЫЙ ФАЙЛ").size(11.0).strong().color(SECONDARY));
+                                    ui.label(RichText::new(tr("FILE BEING SYNCHRONIZED", "СИНХРОНИЗИРУЕМЫЙ ФАЙЛ")).size(11.0).strong().color(SECONDARY));
                                     ui.label(RichText::new(&file_name).size(15.0).color(WHITE));
-                                    ui.label(format!("Локально: {}", if modified { "изменения ещё не сохранены" } else { "зашифрованный файл сохранён" }));
-                                    ui.label(format!("На сервере: {}", if state.last_error.is_some() { "текущее состояние не подтверждено" } else if state.last_success.is_none() || pending { "текущая версия ещё не подтверждена" } else { "копии совпадают" }));
-                                    ui.label(format!("Неотправленные изменения: {}", if pending { "есть" } else { "нет" }));
+                                    ui.label(format!("{}: {}", tr("Local", "Локально"), if modified { tr("changes not yet saved", "изменения ещё не сохранены") } else { tr("encrypted file saved", "зашифрованный файл сохранён") }));
+                                    ui.label(format!("{}: {}", tr("On server", "На сервере"), if state.last_error.is_some() { tr("the current state is not confirmed", "текущее состояние не подтверждено") } else if state.last_success.is_none() || pending { tr("the current version is not confirmed yet", "текущая версия ещё не подтверждена") } else { tr("copies match", "копии совпадают") }));
+                                    ui.label(format!("{}: {}", tr("Unsent changes", "Неотправленные изменения"), if pending { tr("yes", "есть") } else { tr("no", "нет") }));
                                     if let Some(message) = state.last_error.as_ref() {
                                         ui.add_space(12.0);
-                                        ui.label(RichText::new("ПОСЛЕДНЯЯ ОШИБКА").size(11.0).strong().color(GOLD));
+                                        ui.label(RichText::new(tr("LAST ERROR", "ПОСЛЕДНЯЯ ОШИБКА")).size(11.0).strong().color(GOLD));
                                         ui.label(RichText::new(message).size(11.0).color(WHITE));
                                     }
                                     ui.add_space(14.0);
-                                    ui.label(RichText::new("Изменения отправляются после «Сохранить» или «Сохранить как» в панели базы. При ошибке локальная копия остаётся сохранённой.").size(11.0).color(MUTED));
+                                    ui.label(RichText::new(tr("Changes are sent after Save or Save As in the database panel. On error, the local copy stays saved.", "Изменения отправляются после «Сохранить» или «Сохранить как» в панели базы. При ошибке локальная копия остаётся сохранённой.")).size(11.0).color(MUTED));
+                                    ui.add_space(14.0);
+                                    ui.label(RichText::new(tr("INTERFACE LANGUAGE", "ЯЗЫК ИНТЕРФЕЙСА")).size(11.0).strong().color(SECONDARY));
+                                    ui.horizontal(|ui| {
+                                        let mut selected = current_language();
+                                        if ui.radio_value(&mut selected, Language::En, "English").changed() {
+                                            language_change = Some(selected);
+                                        }
+                                        if ui.radio_value(&mut selected, Language::Ru, "Русский").changed() {
+                                            language_change = Some(selected);
+                                        }
+                                    });
                                 }
                                 if self.settings_tab == SettingsTab::Connection {
                                 ui.label(
-                                    RichText::new("СИНХРОНИЗАЦИЯ FTPS")
+                                    RichText::new(tr("FTPS SYNCHRONIZATION", "СИНХРОНИЗАЦИЯ FTPS"))
                                         .size(12.0)
                                         .strong()
                                         .color(SECONDARY),
                                 );
                                 ui.label(
-                                    RichText::new("Эти параметры относятся только к открытой базе. После сохранения Peplos отправляет зашифрованный файл по FTPS/TLS.")
+                                    RichText::new(tr("These settings apply only to the open database. After saving, Peplos sends the encrypted file over FTPS/TLS.", "Эти параметры относятся только к открытой базе. После сохранения Peplos отправляет зашифрованный файл по FTPS/TLS."))
                                         .size(11.0)
                                         .color(MUTED),
                                 );
                                 ui.checkbox(
                                     &mut draft.enabled,
-                                    "Синхронизировать после сохранения",
+                                    tr("Synchronize after saving", "Синхронизировать после сохранения"),
                                 );
                                 form_field(
                                     ui,
-                                    "Сервер",
+                                    tr("Server", "Сервер"),
                                     &mut draft.host,
-                                    "Введите адрес сервера",
+                                    tr("Enter the server address", "Введите адрес сервера"),
                                 );
                                 ui.horizontal(|ui| {
                                     ui.vertical(|ui| {
                                         ui.label(
-                                            RichText::new("Порт")
+                                            RichText::new(tr("Port", "Порт"))
                                                 .size(12.0)
                                                 .color(SECONDARY),
                                         );
@@ -2952,7 +3012,7 @@ impl PeplosApp {
                                     });
                                     ui.vertical(|ui| {
                                         ui.label(
-                                            RichText::new("Пользователь")
+                                            RichText::new(tr("Username", "Пользователь"))
                                                 .size(12.0)
                                                 .color(SECONDARY),
                                         );
@@ -2964,12 +3024,12 @@ impl PeplosApp {
                                 });
                                 form_field(
                                     ui,
-                                    "Папка на сервере",
+                                    tr("Server folder", "Папка на сервере"),
                                     &mut draft.remote_directory,
-                                    "Оставьте пустым для домашней папки",
+                                    tr("Leave empty for the home folder", "Оставьте пустым для домашней папки"),
                                 );
                                 ui.label(
-                                    RichText::new("Пароль FTPS")
+                                    RichText::new(tr("FTPS password", "Пароль FTPS"))
                                         .size(12.0)
                                         .color(SECONDARY),
                                 );
@@ -2979,38 +3039,38 @@ impl PeplosApp {
                                     TextEdit::singleline(&mut draft.password)
                                         .password(true)
                                         .hint_text(if draft.already_has_password {
-                                            "Оставьте пустым, чтобы не менять"
+                                            tr("Leave empty to keep the current one", "Оставьте пустым, чтобы не менять")
                                         } else {
-                                            "Введите пароль FTPS"
+                                            tr("Enter the FTPS password", "Введите пароль FTPS")
                                         }),
                                 );
                                 ui.label(
-                                    RichText::new("Пароль хранится, защищённый Windows DPAPI. Сертификат сервера проверяется.")
+                                    RichText::new(tr("The password is stored protected by Windows DPAPI. The server certificate is verified.", "Пароль хранится, защищённый Windows DPAPI. Сертификат сервера проверяется."))
                                         .size(10.0)
                                         .color(MUTED),
                                 );
                                 if let Some(result) = self.ftps_test_result.as_ref() {
                                     ui.add_space(8.0);
                                     match result {
-                                        Ok(()) => { ui.label(RichText::new("✓ Подключение FTPS работает").color(WHITE)); }
-                                        Err(message) => { ui.label(RichText::new("Проверка не пройдена").color(GOLD)); ui.label(message); }
+                                        Ok(()) => { ui.label(RichText::new(tr("✓ FTPS connection works", "✓ Подключение FTPS работает")).color(WHITE)); }
+                                        Err(message) => { ui.label(RichText::new(tr("Check failed", "Проверка не пройдена")).color(GOLD)); ui.label(message); }
                                     }
                                 }
                                 }
                                 if self.settings_tab == SettingsTab::Security {
                                 ui.label(
-                                    RichText::new("СМЕНА МАСТЕР-ПАРОЛЯ")
+                                    RichText::new(tr("CHANGE MASTER PASSWORD", "СМЕНА МАСТЕР-ПАРОЛЯ"))
                                         .size(12.0)
                                         .strong()
                                         .color(SECONDARY),
                                 );
                                 ui.label(
-                                    RichText::new("Новый пароль вступит в силу после сохранения базы. После этого прежний пароль перестанет подходить.")
+                                    RichText::new(tr("The new password takes effect after the database is saved. After that, the old password will no longer work.", "Новый пароль вступит в силу после сохранения базы. После этого прежний пароль перестанет подходить."))
                                         .size(11.0)
                                         .color(MUTED),
                                 );
                                 ui.label(
-                                    RichText::new("Новый пароль")
+                                    RichText::new(tr("New password", "Новый пароль"))
                                         .size(12.0)
                                         .color(SECONDARY),
                                 );
@@ -3019,10 +3079,10 @@ impl PeplosApp {
                                     [width, 36.0],
                                     TextEdit::singleline(&mut draft.master_password)
                                         .password(true)
-                                        .hint_text("Введите новый мастер-пароль"),
+                                        .hint_text(tr("Enter a new master password", "Введите новый мастер-пароль")),
                                 );
                                 ui.label(
-                                    RichText::new("Повторите новый пароль")
+                                    RichText::new(tr("Repeat the new password", "Повторите новый пароль"))
                                         .size(12.0)
                                         .color(SECONDARY),
                                 );
@@ -3031,12 +3091,12 @@ impl PeplosApp {
                                     [width, 36.0],
                                     TextEdit::singleline(&mut draft.master_password_confirm)
                                         .password(true)
-                                        .hint_text("Повторите пароль для проверки"),
+                                        .hint_text(tr("Repeat the password to confirm", "Повторите пароль для проверки")),
                                 );
                                 ui.add_space(2.0);
                                 if filled_button(
                                     ui,
-                                    "Подготовить смену мастер-пароля",
+                                    tr("Prepare master password change", "Подготовить смену мастер-пароля"),
                                     [ui.available_width(), 36.0],
                                     GOLD,
                                     BG,
@@ -3051,19 +3111,19 @@ impl PeplosApp {
                         ui.add_space((dialog_height - 96.0 - scroll_height).max(0.0));
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            if self.settings_tab == SettingsTab::Connection && filled_button(ui, "Проверить FTPS", [120.0, 36.0], SURFACE, WHITE).clicked()
+                            if self.settings_tab == SettingsTab::Connection && filled_button(ui, tr("Test FTPS", "Проверить FTPS"), [120.0, 36.0], SURFACE, WHITE).clicked()
                             {
                                 test_connection = true;
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if filled_button(ui, "Отмена", [104.0, 36.0], SURFACE, WHITE)
+                                if filled_button(ui, tr("Cancel", "Отмена"), [104.0, 36.0], SURFACE, WHITE)
                                     .clicked()
                                 {
                                     cancel = true;
                                 }
                                 if filled_button(
                                     ui,
-                                    "Сохранить",
+                                    tr("Save", "Сохранить"),
                                     [120.0, 36.0],
                                     ACCENT,
                                     WHITE,
@@ -3079,14 +3139,18 @@ impl PeplosApp {
                 });
             });
 
+        if let Some(language) = language_change {
+            self.set_language(language);
+        }
+
         if change_master_password {
             let Some(draft) = self.sync_editor.as_mut() else {
                 return;
             };
             if draft.master_password.is_empty() {
-                self.error = Some("Введите новый мастер-пароль".into());
+                self.error = Some(tr("Enter a new master password", "Введите новый мастер-пароль").into());
             } else if draft.master_password != draft.master_password_confirm {
-                self.error = Some("Пароли не совпадают".into());
+                self.error = Some(tr("Passwords do not match", "Пароли не совпадают").into());
             } else {
                 let password = Zeroizing::new(std::mem::take(&mut draft.master_password));
                 draft.master_password_confirm.zeroize();
@@ -3096,10 +3160,10 @@ impl PeplosApp {
                     .is_ok()
                 {
                     self.busy = true;
-                    self.status = "Подготавливаю смену мастер-пароля…".into();
+                    self.status = tr("Preparing the master password change…", "Подготавливаю смену мастер-пароля…").into();
                     self.error = None;
                 } else {
-                    self.error = Some("Не удалось начать смену мастер-пароля".into());
+                    self.error = Some(tr("Failed to start changing the master password", "Не удалось начать смену мастер-пароля").into());
                 }
             }
         }
@@ -3117,7 +3181,7 @@ impl PeplosApp {
                     Ok(existing.password_dpapi.clone())
                 } else {
                     Err(anyhow::anyhow!(
-                        "Введите пароль FTPS для проверки соединения"
+                        tr("Enter the FTPS password to test the connection", "Введите пароль FTPS для проверки соединения")
                     ))
                 };
                 match (port, protected) {
@@ -3136,12 +3200,12 @@ impl PeplosApp {
                         };
                         if self.command_tx.send(Command::TestFtps { config }).is_ok() {
                             self.busy = true;
-                            self.status = "Проверяю FTPS-соединение…".into();
+                            self.status = tr("Testing the FTPS connection…", "Проверяю FTPS-соединение…").into();
                         }
                     }
-                    (Err(_), _) => self.error = Some("Укажите корректный порт FTPS".into()),
+                    (Err(_), _) => self.error = Some(tr("Specify a valid FTPS port", "Укажите корректный порт FTPS").into()),
                     (_, Err(error)) => self.error = Some(error.to_string()),
-                    _ => self.error = Some("Укажите сервер FTPS".into()),
+                    _ => self.error = Some(tr("Specify the FTPS server", "Укажите сервер FTPS").into()),
                 }
             }
         }
@@ -3150,7 +3214,7 @@ impl PeplosApp {
         }
         if save {
             let Some(path) = self.database_path.clone() else {
-                self.error = Some("Сначала откройте базу данных".into());
+                self.error = Some(tr("Open a database first", "Сначала откройте базу данных").into());
                 return;
             };
             if let Some(draft) = self.sync_editor.take() {
@@ -3158,7 +3222,7 @@ impl PeplosApp {
                 let parsed_port = draft.port.parse::<u16>();
                 let port = parsed_port.as_ref().copied().unwrap_or(21);
                 if draft.enabled && (draft.host.trim().is_empty() || parsed_port.is_err()) {
-                    self.error = Some("Для включённой синхронизации укажите сервер и порт".into());
+                    self.error = Some(tr("For enabled sync, specify the server and port", "Для включённой синхронизации укажите сервер и порт").into());
                     self.sync_editor = Some(draft);
                     return;
                 }
@@ -3174,7 +3238,7 @@ impl PeplosApp {
                 } else if let Some(existing) = existing.as_ref() {
                     existing.password_dpapi.clone()
                 } else if draft.enabled {
-                    self.error = Some("Введите пароль FTPS для включённой синхронизации".into());
+                    self.error = Some(tr("Enter the FTPS password for enabled sync", "Введите пароль FTPS для включённой синхронизации").into());
                     self.sync_editor = Some(draft);
                     return;
                 } else {
@@ -3205,7 +3269,7 @@ impl PeplosApp {
                     self.error = Some(error.to_string());
                     self.sync_editor = Some(draft);
                 } else {
-                    self.status = "Настройки этой базы сохранены".into();
+                    self.status = tr("Settings of this database saved", "Настройки этой базы сохранены").into();
                     self.error = None;
                     self.sync_editor = None;
                 }
@@ -3308,7 +3372,7 @@ impl eframe::App for PeplosApp {
                                     }));
                                     if self.snapshot.as_ref().is_some_and(|s| s.modified) {
                                         ui.label(
-                                            RichText::new("Несохранённые изменения")
+                                            RichText::new(tr("Unsaved changes", "Несохранённые изменения"))
                                                 .size(12.0)
                                                 .color(GOLD),
                                         );
@@ -3317,7 +3381,7 @@ impl eframe::App for PeplosApp {
                                         if self.snapshot.is_some() {
                                             ui.label(
                                                 RichText::new(
-                                                    "Ctrl+V ввод   ·   Ctrl+C пароль   ·   Ctrl+B логин",
+                                                    tr("Ctrl+V type   ·   Ctrl+C password   ·   Ctrl+B login", "Ctrl+V ввод   ·   Ctrl+C пароль   ·   Ctrl+B логин"),
                                                 )
                                                 .size(12.0)
                                                 .color(MUTED),
@@ -3360,7 +3424,7 @@ impl eframe::App for PeplosApp {
                 )
                 .show(&ctx, |ui| {
                     ui.label(RichText::new(message).size(12.0).color(WHITE));
-                    if ui.small_button("Закрыть").clicked() {
+                    if ui.small_button(tr("Close", "Закрыть")).clicked() {
                         self.error = None;
                     }
                 });
@@ -4147,8 +4211,8 @@ fn form_field(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
 
 fn confirm_discard_changes() -> bool {
     rfd::MessageDialog::new()
-        .set_title("Несохранённые изменения")
-        .set_description("Продолжить без сохранения? Чтобы сохранить изменения, отмените действие и нажмите «Сохранить» или «Сохранить как».")
+        .set_title(tr("Unsaved changes", "Несохранённые изменения"))
+        .set_description(tr("Continue without saving? To save changes, cancel this action and press Save or Save As.", "Продолжить без сохранения? Чтобы сохранить изменения, отмените действие и нажмите «Сохранить» или «Сохранить как»."))
         .set_buttons(rfd::MessageButtons::YesNo)
         .set_level(rfd::MessageLevel::Warning)
         .show() == rfd::MessageDialogResult::Yes
@@ -4162,7 +4226,7 @@ fn sync_transfer_retryable(message: &str) -> bool {
 fn conflict_entry(ui: &mut egui::Ui, heading: &str, entry: Option<&keepass_rs::Entry>, folder: &str, reveal: bool) {
     ui.label(RichText::new(heading).size(15.0).strong().color(GOLD));
     let Some(entry) = entry else {
-        ui.label("В этой копии записи нет");
+        ui.label(tr("This copy has no such entry", "В этой копии записи нет"));
         return;
     };
     let secret = |value: &str, protected: bool| {
@@ -4170,18 +4234,18 @@ fn conflict_entry(ui: &mut egui::Ui, heading: &str, entry: Option<&keepass_rs::E
         else { value.to_owned() }
     };
     let fields = [
-        ("Название", entry.title.clone()),
-        ("Папка", folder.to_owned()),
-        ("Логин", entry.username.as_str().to_owned()),
-        ("Пароль", secret(entry.password.as_str(), true)),
-        ("Адрес", entry.url.clone()),
-        ("Заметки", secret(entry.notes.as_str(), entry.notes.is_protected())),
-        ("Теги", entry.tags.join(", ")),
-        ("Создана", format_entry_time(entry.creation_time.as_millis())),
-        ("Изменена", format_entry_time(entry.last_modification_time.as_millis())),
-        ("Последний доступ", format_entry_time(entry.last_access_time.as_millis())),
-        ("Срок действия", if entry.expires { format_entry_time(entry.expiry_time.as_millis()) } else { "Без срока".to_owned() }),
-        ("Обращений", entry.usage_count.to_string()),
+        (tr("Title", "Название"), entry.title.clone()),
+        (tr("Folder", "Папка"), folder.to_owned()),
+        (tr("Login", "Логин"), entry.username.as_str().to_owned()),
+        (tr("Password", "Пароль"), secret(entry.password.as_str(), true)),
+        (tr("URL", "Адрес"), entry.url.clone()),
+        (tr("Notes", "Заметки"), secret(entry.notes.as_str(), entry.notes.is_protected())),
+        (tr("Tags", "Теги"), entry.tags.join(", ")),
+        (tr("Created", "Создана"), format_entry_time(entry.creation_time.as_millis())),
+        (tr("Modified", "Изменена"), format_entry_time(entry.last_modification_time.as_millis())),
+        (tr("Last access", "Последний доступ"), format_entry_time(entry.last_access_time.as_millis())),
+        (tr("Expires", "Срок действия"), if entry.expires { format_entry_time(entry.expiry_time.as_millis()) } else { tr("No expiry", "Без срока").to_owned() }),
+        (tr("Uses", "Обращений"), entry.usage_count.to_string()),
     ];
     for (label, value) in fields {
         conflict_field(ui, label, &value);
@@ -4191,17 +4255,17 @@ fn conflict_entry(ui: &mut egui::Ui, heading: &str, entry: Option<&keepass_rs::E
     }
     if !entry.binaries.is_empty() {
         let files = entry.binaries.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
-        conflict_field(ui, "Вложения", &files);
+        conflict_field(ui, tr("Attachments", "Вложения"), &files);
     }
     if !entry.history.is_empty() {
-        conflict_field(ui, "Версий в истории", &entry.history.len().to_string());
+        conflict_field(ui, tr("History versions", "Версий в истории"), &entry.history.len().to_string());
     }
     if !entry.override_url.is_empty() {
-        conflict_field(ui, "Переопределение адреса", &entry.override_url);
+        conflict_field(ui, tr("URL override", "Переопределение адреса"), &entry.override_url);
     }
-    conflict_field(ui, "Автоввод", if entry.autotype_enabled { "Включён" } else { "Выключен" });
+    conflict_field(ui, tr("Autotype", "Автоввод"), if entry.autotype_enabled { tr("On", "Включён") } else { tr("Off", "Выключен") });
     if !entry.autotype_sequence.is_empty() {
-        conflict_field(ui, "Последовательность автоввода", &secret(&entry.autotype_sequence, true));
+        conflict_field(ui, tr("Autotype sequence", "Последовательность автоввода"), &secret(&entry.autotype_sequence, true));
     }
 }
 
@@ -4314,7 +4378,7 @@ fn modal_header(ui: &mut egui::Ui, title: &str) {
 fn choose_icon_image(title: &str) -> anyhow::Result<Option<Vec<u8>>> {
     let Some(path) = rfd::FileDialog::new()
         .set_title(title)
-        .add_filter("Изображения", &["png", "jpg", "jpeg", "bmp", "ico"])
+        .add_filter(tr("Images", "Изображения"), &["png", "jpg", "jpeg", "bmp", "ico"])
         .pick_file()
     else {
         return Ok(None);
@@ -4362,13 +4426,13 @@ fn protect_ftps_input(value: &str) -> anyhow::Result<String> {
         Zeroizing::new(
             STANDARD
                 .decode(encoded.trim())
-                .context("В строке подключения некорректно закодирован pass64")?,
+                .context(tr("pass64 is encoded incorrectly in the connection string", "В строке подключения некорректно закодирован pass64"))?,
         )
     } else {
         Zeroizing::new(value.as_bytes().to_vec())
     };
     if secret.is_empty() {
-        anyhow::bail!("Пароль FTPS пустой");
+        anyhow::bail!(tr("The FTPS password is empty", "Пароль FTPS пустой"));
     }
     Ok(STANDARD.encode(storage::protect_secret(&secret)?))
 }

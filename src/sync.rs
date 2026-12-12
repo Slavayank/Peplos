@@ -75,7 +75,7 @@ fn baseline_path(path: &Path) -> Result<PathBuf> {
 
 fn remember(path: &Path, bytes: &[u8]) -> Result<String> {
     let baseline = baseline_path(path)?;
-    let dir = baseline.parent().context("Папка истории недоступна")?;
+    let dir = baseline.parent().context(crate::tr("History folder unavailable", "Папка истории недоступна"))?;
     fs::create_dir_all(dir)?;
     let temp = dir.join(format!(".{}.tmp", Uuid::new_v4()));
     let result = (|| -> Result<()> {
@@ -92,7 +92,7 @@ fn remember(path: &Path, bytes: &[u8]) -> Result<String> {
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
-    result.context("Не удалось сохранить зашифрованную общую версию")?;
+    result.context(crate::tr("Failed to save the encrypted common version", "Не удалось сохранить зашифрованную общую версию"))?;
     Ok(digest(bytes))
 }
 
@@ -100,7 +100,7 @@ fn filename(path: &Path) -> Result<&str> {
     path.file_name()
         .and_then(|name| name.to_str())
         .filter(|name| !name.chars().any(char::is_control))
-        .context("Некорректное имя файла базы")
+        .context(crate::tr("Invalid database file name", "Некорректное имя файла базы"))
 }
 
 fn ftp_error(output: &std::process::Output) -> anyhow::Error {
@@ -125,7 +125,7 @@ fn download(path: &Path, config: &SyncConfig) -> Result<Option<Vec<u8>>> {
             return Err(ftp_error(&listing));
         }
         let names = std::str::from_utf8(&listing.stdout)
-            .context("Список файлов на сервере имеет неизвестную кодировку")?;
+            .context(crate::tr("The server file listing has an unknown encoding", "Список файлов на сервере имеет неизвестную кодировку"))?;
         if !names.lines().any(|line| {
             line.trim_end_matches('\r')
                 .rsplit('/')
@@ -141,7 +141,7 @@ fn download(path: &Path, config: &SyncConfig) -> Result<Option<Vec<u8>>> {
 fn upload(path: &Path, config: &SyncConfig, bytes: &[u8]) -> Result<Outcome> {
     let name = filename(path)?;
     let staged = format!("peplos-{}.tmp", Uuid::new_v4());
-    let parent = path.parent().context("Папка базы недоступна")?;
+    let parent = path.parent().context(crate::tr("Database folder unavailable", "Папка базы недоступна"))?;
     let source = parent.join(format!(".{staged}"));
     let transfer = (|| -> Result<()> {
         // Upload exactly the bytes that were checked, even if another program touches the local file.
@@ -166,10 +166,10 @@ fn upload(path: &Path, config: &SyncConfig, bytes: &[u8]) -> Result<Outcome> {
     })();
     let _ = fs::remove_file(&source);
     transfer?;
-    let confirmed = download(path, config)?.context("Отправленный файл отсутствует на сервере")?;
+    let confirmed = download(path, config)?.context(crate::tr("The sent file is missing on the server", "Отправленный файл отсутствует на сервере"))?;
     if confirmed != bytes {
         return Err(anyhow!(
-            "Сервер вернул содержимое, отличающееся от отправленной базы"
+            crate::tr("The server returned content different from the sent database", "Сервер вернул содержимое, отличающееся от отправленной базы")
         ));
     }
     Ok(Outcome::Done(remember(path, bytes)?))
@@ -177,11 +177,11 @@ fn upload(path: &Path, config: &SyncConfig, bytes: &[u8]) -> Result<Outcome> {
 
 pub(super) fn check(vault: &mut Vault, request: SyncRequest, publish: bool) -> Result<Outcome> {
     vault.pending_sync = None;
-    let path = vault.path.clone().context("База не открыта")?;
+    let path = vault.path.clone().context(crate::tr("No database is open", "База не открыта"))?;
     let local = fs::read(&path)?;
     let local_hash = digest(&local);
     let Some(remote) = download(&path, &request.config)? else {
-        anyhow::ensure!(publish, "Серверной копии пока нет. Нажмите «Сохранить», чтобы отправить базу.");
+        anyhow::ensure!(publish, crate::tr("There is no server copy yet. Press Save to send the database.", "Серверной копии пока нет. Нажмите «Сохранить», чтобы отправить базу."));
         check_local_bytes(vault, &local)?;
         return upload(&path, &request.config, &local);
     };
@@ -190,18 +190,18 @@ pub(super) fn check(vault: &mut Vault, request: SyncRequest, publish: bool) -> R
         return Ok(Outcome::Done(remember(&path, &local)?));
     }
     if request.common_hash.as_ref() == Some(&remote_hash) {
-        anyhow::ensure!(publish, "Локальная версия ждёт отправки. Нажмите «Сохранить».");
+        anyhow::ensure!(publish, crate::tr("The local version is waiting to be sent. Press Save.", "Локальная версия ждёт отправки. Нажмите «Сохранить»."));
         check_local_bytes(vault, &local)?;
         return upload(&path, &request.config, &local);
     }
-    let key = vault.key.as_ref().context("База закрыта")?;
+    let key = vault.key.as_ref().context(crate::tr("Database is closed", "База закрыта"))?;
     let mut server = open_database(remote.as_slice(), key).map_err(|_| {
-        anyhow!("Серверная база не открывается текущим мастер-ключом. Обе копии сохранены.")
+        anyhow!(crate::tr("The server database cannot be opened with the current master key. Both copies are preserved.", "Серверная база не открывается текущим мастер-ключом. Обе копии сохранены."))
     })?;
     let local_db = open_database(local.as_slice(), key)?;
     if server.root_group_id != local_db.root_group_id {
         return Err(anyhow!(
-            "На сервере находится другая база. Проверьте папку и имя файла."
+            crate::tr("A different database is on the server. Check the folder and file name.", "На сервере находится другая база. Проверьте папку и имя файла.")
         ));
     }
     if request.common_hash.as_ref() == Some(&local_hash) {
@@ -210,7 +210,7 @@ pub(super) fn check(vault: &mut Vault, request: SyncRequest, publish: bool) -> R
         vault.db = Some(server);
         return Ok(Outcome::Done(remember(&path, &remote)?));
     }
-    anyhow::ensure!(publish, "Локальная и серверная версии различаются. Нажмите «Сохранить», чтобы начать сравнение.");
+    anyhow::ensure!(publish, crate::tr("The local and server versions differ. Press Save to start the comparison.", "Локальная и серверная версии различаются. Нажмите «Сохранить», чтобы начать сравнение."));
 
     // Older versions stored the hash but did not keep the corresponding file.
     // Without that file, show all differing entries for review.
@@ -288,14 +288,14 @@ pub(super) fn prepare_startup_conflicts(
     {
         return Ok(None);
     }
-    let key = vault.key.as_ref().context("База закрыта")?;
+    let key = vault.key.as_ref().context(crate::tr("Database is closed", "База закрыта"))?;
     let server = open_database(remote, key).map_err(|_| {
-        anyhow!("Серверная база не открывается текущим мастер-ключом. Обе копии сохранены.")
+        anyhow!(crate::tr("The server database cannot be opened with the current master key. Both copies are preserved.", "Серверная база не открывается текущим мастер-ключом. Обе копии сохранены."))
     })?;
     let local_db = open_database(local.as_slice(), key)?;
     if server.root_group_id != local_db.root_group_id {
         return Err(anyhow!(
-            "На сервере находится другая база. Проверьте папку и имя файла."
+            crate::tr("A different database is on the server. Check the folder and file name.", "На сервере находится другая база. Проверьте папку и имя файла.")
         ));
     }
     let baseline = request.common_hash.as_ref().and_then(|hash| {
@@ -334,25 +334,25 @@ fn front_conflict(pending: &PendingSync) -> Option<Box<Conflict>> {
 }
 
 fn check_local_bytes(vault: &mut Vault, bytes: &[u8]) -> Result<()> {
-    let key = vault.key.as_ref().context("База закрыта")?;
+    let key = vault.key.as_ref().context(crate::tr("Database is closed", "База закрыта"))?;
     let mut db =
-        open_database(bytes, key).context("Локальный файл не прошёл проверку перед отправкой")?;
+        open_database(bytes, key).context(crate::tr("The local file failed verification before upload", "Локальный файл не прошёл проверку перед отправкой"))?;
     db.data_modified = false;
     vault.db = Some(db);
     Ok(())
 }
 
 pub(super) fn resolve(vault: &mut Vault, decision: Decision) -> Result<Outcome> {
-    let mut pending = vault.pending_sync.take().context("Сравнение устарело")?;
+    let mut pending = vault.pending_sync.take().context(crate::tr("Comparison is outdated", "Сравнение устарело"))?;
     if matches!(decision, Decision::Later) {
         return Err(anyhow!(
-            "Разрешение конфликтов отложено. Обе копии сохранены."
+            crate::tr("Conflict resolution postponed. Both copies have been preserved.", "Разрешение конфликтов отложено. Обе копии сохранены.")
         ));
     }
     let conflict = pending
         .conflicts
         .pop_front()
-        .context("Нет записи для сравнения")?;
+        .context(crate::tr("No entry to compare", "Нет записи для сравнения"))?;
     let merged = &mut pending.merged;
     match decision {
         Decision::Local => insert(merged, conflict.local)?,
@@ -360,14 +360,14 @@ pub(super) fn resolve(vault: &mut Vault, decision: Decision) -> Result<Outcome> 
         Decision::Both => {
             if let (Some(local), Some((mut server, parent))) = (conflict.local, conflict.server) {
                 server.id = NodeId::new_uuid();
-                server.title.push_str(" (копия с сервера)");
+                server.title.push_str(crate::tr(" (copy from server)", " (копия с сервера)"));
                 for previous in &mut server.history {
                     previous.id = server.id;
                 }
                 insert(merged, Some(local))?;
                 insert(merged, Some((server, parent)))?;
             } else {
-                return Err(anyhow!("Дублировать можно только две существующие записи"));
+                return Err(anyhow!(crate::tr("Only two existing entries can be duplicated", "Дублировать можно только две существующие записи")));
             }
         }
         Decision::Later => unreachable!(),
@@ -381,21 +381,21 @@ fn continue_sync(vault: &mut Vault, mut pending: PendingSync) -> Result<Outcome>
         return Ok(Outcome::Conflict(conflict));
     }
 
-    let path = vault.path.clone().context("База не открыта")?;
+    let path = vault.path.clone().context(crate::tr("No database is open", "База не открыта"))?;
     if digest(&fs::read(&path)?) != pending.local_hash {
         return Err(anyhow!(
-            "Локальный файл изменился. Повторите синхронизацию."
+            crate::tr("The local file changed. Repeat the synchronization.", "Локальный файл изменился. Повторите синхронизацию.")
         ));
     }
     // Recheck before committing a merge that may have waited for the user.
     let remote = download(&path, &pending.request.config)?
-        .context("Файл на сервере исчез. Повторите синхронизацию.")?;
+        .context(crate::tr("The file disappeared on the server. Repeat the synchronization.", "Файл на сервере исчез. Повторите синхронизацию."))?;
     if digest(&remote) != pending.remote_hash {
         return Err(anyhow!(
-            "Файл на сервере изменился. Повторите синхронизацию."
+            crate::tr("The file on the server changed. Repeat the synchronization.", "Файл на сервере изменился. Повторите синхронизацию.")
         ));
     }
-    let key = vault.key.as_ref().context("База закрыта")?;
+    let key = vault.key.as_ref().context(crate::tr("Database is closed", "База закрыта"))?;
     let mut bytes = Vec::new();
     save_database(&mut bytes, &pending.merged, key)?;
     install_database(&path, &bytes, key, &pending.merged)?;
@@ -412,7 +412,7 @@ fn insert(db: &mut Database, located: Option<LocatedEntry>) -> Result<()> {
         let id = entry.id;
         if !db.add_entry(entry, &parent) {
             return Err(anyhow!(
-                "Папка записи изменилась. Слияние остановлено, обе копии сохранены."
+                crate::tr("The entry folder changed. Merge stopped, both copies are preserved.", "Папка записи изменилась. Слияние остановлено, обе копии сохранены.")
             ));
         }
         db.deleted_objects.retain(|deleted| *deleted != id);
@@ -495,7 +495,7 @@ fn merge(
     for (id, icon) in &server.custom_icons {
         if local.custom_icons.get(id).is_some_and(|old| old != icon) {
             return Err(anyhow!(
-                "Различаются пользовательские значки базы. Обе копии сохранены."
+                crate::tr("Custom database icons differ. Both copies are preserved.", "Различаются пользовательские значки базы. Обе копии сохранены.")
             ));
         }
         local
@@ -553,7 +553,7 @@ fn merge_groups(
                 match baseline {
                     Some(base) if base.$field == local.$field => local.$field = server.$field.clone(),
                     Some(base) if base.$field == server.$field => {}
-                    _ => return Err(anyhow!("Настройки базы различаются. Обе копии сохранены.")),
+                    _ => return Err(anyhow!(crate::tr("Database settings differ. Both copies are preserved.", "Настройки базы различаются. Обе копии сохранены."))),
                 }
             }
         };
@@ -586,7 +586,7 @@ fn merge_groups(
             } else if baseline.is_none() && right.is_none() {
                 left
             } else {
-                return Err(anyhow!("Обнаружен конфликт папок. Обе копии сохранены."));
+                return Err(anyhow!(crate::tr("Folder conflict detected. Both copies are preserved.", "Обнаружен конфликт папок. Обе копии сохранены.")));
             };
         if let Some((group, parent)) = chosen {
             groups.insert(id, group.clone());
@@ -597,20 +597,20 @@ fn merge_groups(
         if let Some(parent) = parent {
             groups
                 .get_mut(&parent)
-                .context("Родительская папка отсутствует")?
+                .context(crate::tr("Parent folder is missing", "Родительская папка отсутствует"))?
                 .add_child_group(id);
         }
         let mut current = id;
         let mut visited = HashSet::new();
         while Some(current) != local.root_group_id {
             if !visited.insert(current) {
-                return Err(anyhow!("Получилась циклическая структура папок"));
+                return Err(anyhow!(crate::tr("Cyclic folder structure detected", "Получилась циклическая структура папок")));
             }
             current = parents
                 .get(&current)
                 .copied()
                 .flatten()
-                .context("Папка находится вне базы")?;
+                .context(crate::tr("Folder is outside the database", "Папка находится вне базы"))?;
         }
     }
     local.groups = groups;

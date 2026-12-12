@@ -1,48 +1,53 @@
 # Peplos
 
-Peplos — переносимый менеджер баз KeePass для Windows, написанный на Rust. Он позволяет открыть существующую базу или создать новую и работает без установки.
+Peplos is a portable KeePass database manager for Windows, written in Rust. It opens an existing database or creates a new one and works without installation.
 
-## Скачать и запустить
+## Download and run
 
-1. Скачайте `Peplos.exe` из [последнего выпуска](https://github.com/Slavayank/Peplos/releases/latest).
-2. Сохраните файл в удобной папке и запустите его на Windows x64.
-3. Выберите существующую базу KeePass или создайте новую, задав мастер-пароль.
+1. Download `Peplos.exe` from the [latest release](https://github.com/Slavayank/Peplos/releases/latest).
+2. Save the file wherever convenient and run it on Windows x64.
+3. Pick an existing KeePass database or create a new one by setting a master password.
 
-Программа не подписана цифровым сертификатом, поэтому Windows может показать предупреждение о неизвестном издателе. SHA-256 опубликован рядом с файлом выпуска; проверка в PowerShell: `Get-FileHash .\Peplos.exe -Algorithm SHA256`.
+The program is not signed with a digital certificate, so Windows may show an unknown-publisher warning. The SHA-256 published next to the release file can be checked in PowerShell: `Get-FileHash .\Peplos.exe -Algorithm SHA256`.
 
-## Возможности
+## Interface language
 
-- Чтение и сохранение KDBX 3.1 и 4.0; создание базы KDBX 4.0 с мастер-паролем, Argon2id и выбором AES-256, Twofish или ChaCha20.
-- Открытие существующих баз с паролем, файлом-ключом или их сочетанием.
-- Поиск, создание и редактирование записей и папок, значки и корзина.
-- `Ctrl+C` — скопировать пароль, `Ctrl+B` — логин, `Ctrl+S` — сохранить базу. Пароль удаляется из буфера через 60 секунд, если его содержимое не изменилось.
-- `Ctrl+V` — автоввод логина и пароля в предыдущее окно; пароль не помещается в буфер. В полях ввода сочетание работает как обычная вставка.
-- Необязательная синхронизация через explicit FTPS с проверкой сертификата. Пароль FTPS хранится в настройках с защитой Windows DPAPI для текущего пользователя. Для передачи используется системный `curl.exe`.
+The interface is available in English and Russian. A fresh install starts in English; the language can be switched on the welcome screen or in the database settings (gear icon, Overview tab).
 
-Базы KDBX 4, созданные Peplos 0.1.0, можно открыть в новой версии и преобразовать через «Сохранить как»: выберите новое имя и проверьте результат в KeePass. До проверки сохраните исходную копию.
+## Features
 
-Настройки и список последних баз хранятся в `%APPDATA%\Peplos`, а не в папке программы. Базы и ключевые файлы в репозиторий добавлять не следует.
+- Reads and writes KDBX 3.1 and 4.0; creates KDBX 4.0 databases with a master password, Argon2id and a choice of AES-256, Twofish or ChaCha20.
+- Opens existing databases with a password, a key file, or both.
+- Search, create and edit entries and folders, icons and recycle bin.
+- `Ctrl+C` copies the password, `Ctrl+B` the login, `Ctrl+S` saves the database. The password is removed from the clipboard after 60 seconds if its contents have not changed.
+- `Ctrl+V` types the login and password into the previous window (autotype); the password never touches the clipboard. In text fields the shortcut works as a normal paste.
+- Optional synchronization over explicit FTPS with certificate verification. The FTPS password is stored in the settings protected by Windows DPAPI for the current user. The system `curl.exe` performs the transfer.
+- At startup the local database opens immediately; synchronization with the server is checked in the background. If the copies differ, Peplos notifies you and, when there are conflicting entries, shows the comparison dialog right away.
 
-## Безопасность и ограничения
+KDBX 4 databases created by Peplos 0.1.0 can be opened in the new version and converted via "Save As": pick a new name and verify the result in KeePass. Keep the original copy until you have verified it.
 
-Peplos не проходил независимый аудит безопасности. Храните резервные копии баз и проверяйте совместимость с KeePass перед использованием важных данных. Забытый мастер-пароль восстановить невозможно. Автоматическая блокировка, встроенное обновление и автоматическое резервное копирование пока не реализованы. При принудительном завершении программы очистка буфера по таймеру не произойдёт; другие приложения могут прочитать буфер до очистки. Базы KDBX 4 с вложениями пока не поддерживаются: Peplos откажется открывать или сохранять их, чтобы избежать потери вложений. Возможности редактирования некоторых функций KeePass ограничены. Twofish в стандартном KeePass требует отдельного плагина. Одновременное редактирование одной базы несколькими программами не поддерживается. Обычный FTP без TLS не используется.
+Settings and the list of recent databases are stored in `%APPDATA%\Peplos`, not in the program folder. Do not add databases or key files to the repository.
 
-## Сборка
+## Security and limitations
 
-Нужны Windows x64, Rust через rustup и Microsoft C++ Build Tools с Windows SDK. Версия Rust закреплена в `rust-toolchain.toml`, зависимости — в `Cargo.lock`.
+Peplos has not undergone an independent security audit. Keep backups of your databases and verify KeePass compatibility before trusting important data. A forgotten master password cannot be recovered. Automatic locking, built-in updates and automatic backups are not implemented yet. If the program is killed forcibly, the timed clipboard cleanup will not run; other applications may read the clipboard before it is cleared. KDBX 4 databases with attachments are not supported yet: Peplos will refuse to open or save them to avoid losing attachments. Editing support for some KeePass features is limited. Twofish in stock KeePass requires a separate plugin. Editing the same database from several programs at once is not supported. Plain FTP without TLS is never used.
+
+## Building
+
+Requires Windows x64, Rust via rustup and Microsoft C++ Build Tools with the Windows SDK. The Rust version is pinned in `rust-toolchain.toml`, dependencies in `Cargo.lock`.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-Результат — `Peplos.exe` и файл SHA-256. Тесты:
+The result is `Peplos.exe` and its SHA-256 file. Tests:
 
 ```powershell
 cargo test --locked --target x86_64-pc-windows-msvc
 ```
 
-Для подписи кода скрипт поддерживает необязательный параметр `-Sign`; опубликованные выпуски могут оставаться неподписанными. Закреплённые версии облегчают повторение сборки, однако побайтовая воспроизводимость пока не подтверждена.
+For code signing, the script supports an optional `-Sign` parameter; published releases may stay unsigned. Pinned versions make builds easier to repeat, but byte-for-byte reproducibility is not yet confirmed.
 
-## Лицензия
+## License
 
-Собственный код Peplos распространяется под [MIT License](LICENSE). Встроенная библиотека `keepass-rs` и шрифты сохраняют свои лицензии и уведомления в соответствующих каталогах `vendor/` и `assets/fonts/`.
+Peplos's own code is distributed under the [MIT License](LICENSE). The bundled `keepass-rs` library and fonts keep their licenses and notices in the respective `vendor/` and `assets/fonts/` directories.

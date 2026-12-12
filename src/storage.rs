@@ -32,8 +32,23 @@ pub struct SyncState {
     pub last_error: Option<String>,
 }
 
+/// Interface language. Fresh installs default to English; settings files
+/// written before this field existed keep Russian (see the serde default).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Language {
+    #[default]
+    En,
+    Ru,
+}
+
+fn default_language_existing() -> Language {
+    Language::Ru
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AppSettings {
+    #[serde(default = "default_language_existing")]
+    pub language: Language,
     #[serde(default)]
     pub recent_databases: Vec<RecentDatabase>,
     #[serde(default)]
@@ -70,13 +85,13 @@ impl AppSettings {
         let path = settings_file()?;
         let parent = path
             .parent()
-            .context("Не удалось определить папку настроек")?;
+            .context(crate::tr("Could not determine the settings folder", "Не удалось определить папку настроек"))?;
         fs::create_dir_all(parent)?;
         let temp = path.with_extension("json.tmp");
         let bytes = serde_json::to_vec_pretty(self)?;
         fs::write(&temp, bytes)?;
         fs::rename(&temp, &path)
-            .with_context(|| format!("Не удалось сохранить настройки Peplos: {}", path.display()))
+            .with_context(|| format!("{}: {}", crate::tr("Failed to save Peplos settings", "Не удалось сохранить настройки Peplos"), path.display()))
     }
 
     pub fn remember_database(&mut self, path: &std::path::Path) {
@@ -131,7 +146,7 @@ pub(crate) fn settings_file() -> Result<PathBuf> {
             std::env::var_os("USERPROFILE")
                 .map(|p| PathBuf::from(p).join("AppData").join("Roaming"))
         })
-        .context("Не удалось найти папку настроек Windows")?;
+        .context(crate::tr("Windows settings folder not found", "Не удалось найти папку настроек Windows"))?;
     Ok(root.join("Peplos").join("settings.json"))
 }
 
@@ -143,7 +158,7 @@ pub fn protect_secret(plain: &[u8]) -> Result<Vec<u8>> {
     #[cfg(not(windows))]
     {
         let _ = plain;
-        anyhow::bail!("Сохранение FTPS-пароля доступно в Windows")
+        anyhow::bail!(crate::tr("Saving the FTPS password is available on Windows", "Сохранение FTPS-пароля доступно в Windows"))
     }
 }
 
@@ -152,14 +167,14 @@ pub fn unprotect_secret(cipher: &[u8]) -> Result<zeroize::Zeroizing<String>> {
     {
         let bytes = zeroize::Zeroizing::new(dpapi(cipher, false)?);
         let value = std::str::from_utf8(&bytes)
-            .context("Пароль FTPS повреждён")?
+            .context(crate::tr("The FTPS password is damaged", "Пароль FTPS повреждён"))?
             .to_owned();
         Ok(zeroize::Zeroizing::new(value))
     }
     #[cfg(not(windows))]
     {
         let _ = cipher;
-        anyhow::bail!("Расшифровка FTPS-пароля доступна в Windows")
+        anyhow::bail!(crate::tr("FTPS password decryption is available on Windows", "Расшифровка FTPS-пароля доступна в Windows"))
     }
 }
 
@@ -205,7 +220,7 @@ fn dpapi(input: &[u8], protect: bool) -> Result<Vec<u8>> {
         };
         if ok == 0 {
             return Err(std::io::Error::last_os_error())
-                .context("Windows не смог защитить пароль синхронизации");
+                .context(crate::tr("Windows could not protect the sync password", "Windows не смог защитить пароль синхронизации"));
         }
         let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
         if output.cbData != 0 {
@@ -213,5 +228,34 @@ fn dpapi(input: &[u8], protect: bool) -> Result<Vec<u8>> {
         }
         LocalFree(output.pbData as _);
         Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_settings_default_to_english() {
+        assert_eq!(AppSettings::default().language, Language::En);
+    }
+
+    #[test]
+    fn legacy_settings_without_language_keep_russian() {
+        let settings: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(settings.language, Language::Ru);
+    }
+
+    #[test]
+    fn language_round_trips() {
+        for language in [Language::En, Language::Ru] {
+            let settings = AppSettings {
+                language,
+                ..Default::default()
+            };
+            let parsed: AppSettings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(parsed.language, language);
+        }
     }
 }

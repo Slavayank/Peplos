@@ -156,20 +156,20 @@ pub fn run(
 
     while unsafe { IsIconic(own_hwnd) } == 0 {
         if Instant::now() >= deadline {
-            return Err("Не удалось свернуть окно Peplos".into());
+            return Err(crate::tr("Failed to minimize the Peplos window", "Не удалось свернуть окно Peplos").into());
         }
         thread::sleep(Duration::from_millis(10));
     }
     if !valid_target(own_hwnd, target_hwnd) || system_window(target_hwnd) {
-        return Err("Предыдущее окно больше недоступно".into());
+        return Err(crate::tr("The previous window is no longer available", "Предыдущее окно больше недоступно").into());
     }
 
     while unsafe { GetForegroundWindow() } != target_hwnd || modifiers_pressed() {
         if !valid_target(own_hwnd, target_hwnd) {
-            return Err("Предыдущее окно больше недоступно".into());
+            return Err(crate::tr("The previous window is no longer available", "Предыдущее окно больше недоступно").into());
         }
         if Instant::now() >= deadline {
-            return Err("Windows не активировала ожидаемое окно".into());
+            return Err(crate::tr("Windows did not activate the expected window", "Windows не активировала ожидаемое окно").into());
         }
         thread::sleep(Duration::from_millis(10));
     }
@@ -178,7 +178,7 @@ pub fn run(
     // Do not send a password to another window if focus changed during preparation.
     if unsafe { GetForegroundWindow() } != target_hwnd {
         wipe_inputs(&mut events);
-        return Err("Фокус изменился; быстрый ввод отменён".into());
+        return Err(crate::tr("Focus changed; autotype cancelled", "Фокус изменился; быстрый ввод отменён").into());
     }
     let sent = unsafe {
         SendInput(
@@ -190,7 +190,7 @@ pub fn run(
     let expected = events.len() as u32;
     wipe_inputs(&mut events);
     if sent != expected {
-        return Err("Windows не приняла быстрый ввод; проверьте права целевого приложения".into());
+        return Err(crate::tr("Windows did not accept autotype; check the target app's permissions", "Windows не приняла быстрый ввод; проверьте права целевого приложения").into());
     }
     Ok(())
 }
