@@ -26,7 +26,7 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use zeroize::{Zeroize, Zeroizing};
 
 use storage::{AppSettings, SyncConfig, SyncState};
-use vault::{Command, Conflict, Decision, EntryInfo, Event, GroupInfo, SyncRequest, VaultSnapshot};
+use vault::{Command, Conflict, Decision, EntryInfo, Event, GroupInfo, StartupCheck, SyncRequest, VaultSnapshot};
 
 const BG: Color32 = Color32::from_rgb(0, 0, 0);
 const SURFACE: Color32 = Color32::from_rgb(28, 29, 35);
@@ -196,6 +196,10 @@ struct PeplosApp {
     show_conflict_secrets: bool,
     save_as_sync: Option<(PathBuf, SyncConfig)>,
     sync_in_flight: bool,
+    /// A non-blocking startup sync check is running for this path. Unlike
+    /// `sync_in_flight` it must not disable the UI or block hotkeys.
+    startup_check_in_flight: bool,
+    startup_check_path: Option<PathBuf>,
     settings_tab: SettingsTab,
     ftps_test_result: Option<std::result::Result<(), String>>,
     textures: HashMap<String, TextureHandle>,
@@ -299,6 +303,8 @@ impl PeplosApp {
             show_conflict_secrets: false,
             save_as_sync: None,
             sync_in_flight: false,
+            startup_check_in_flight: false,
+            startup_check_path: None,
             settings_tab: SettingsTab::Overview,
             ftps_test_result: None,
             textures: HashMap::new(),
@@ -510,6 +516,8 @@ impl PeplosApp {
                 }
                 Event::SyncConflict(conflict) => {
                     self.sync_in_flight = false;
+                    self.startup_check_in_flight = false;
+                    self.startup_check_path = None;
                     self.busy = false;
                     self.status = "Требуется решение по конфликту синхронизации".into();
                     self.show_conflict_secrets = false;
@@ -517,6 +525,67 @@ impl PeplosApp {
                     self.sync_editor = None;
                     if let Some(snapshot) = self.snapshot.as_mut() {
                         snapshot.modified = false;
+                    }
+                }
+                Event::StartupSyncChecked { path, local_sha256, result } => {
+                    if self.startup_check_path.as_deref() == Some(path.as_path()) {
+                        self.startup_check_in_flight = false;
+                        self.startup_check_path = None;
+                    }
+                    // Drop results for a database that is no longer open and
+                    // results computed from a local file the user has since
+                    // saved: that save already synchronized (or reported
+                    // why it could not), so the check outcome is stale.
+                    let stale = self.database_path.as_deref() != Some(path.as_path())
+                        || matches!(&local_sha256, Some(hash) if file_sha256(&path).ok().as_deref() != Some(hash.as_str()));
+                    if !stale {
+                        let mut state = self.settings.sync_state_for(&path).cloned().unwrap_or_default();
+                        match result {
+                            Ok(StartupCheck::Matches(hash)) => {
+                                state.last_success = Some(std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs());
+                                state.last_uploaded_sha256 = Some(hash);
+                                state.last_error = None;
+                                self.settings.set_sync_state_for(&path, state);
+                                let _ = self.settings.save();
+                            }
+                            Ok(check) => {
+                                let message = match check {
+                                    StartupCheck::Matches(_) => unreachable!("handled above"),
+                                    StartupCheck::NoRemote => "На сервере ещё нет копии базы. Нажмите «Сохранить», чтобы отправить её.".to_string(),
+                                    StartupCheck::LocalAhead => "Локальная версия базы ждёт отправки на сервер. Нажмите «Сохранить».".to_string(),
+                                    StartupCheck::ServerAhead => "На сервере есть новая версия базы. Нажмите «Сохранить», чтобы получить её.".to_string(),
+                                    StartupCheck::Diverged => "Локальная и серверная версии базы различаются. Нажмите «Сохранить», чтобы сравнить их.".to_string(),
+                                };
+                                state.last_error = Some(message.clone());
+                                self.settings.set_sync_state_for(&path, state);
+                                let _ = self.settings.save();
+                                self.error = Some(format!("Проверка синхронизации: {message}"));
+                            }
+                            Err(message) => {
+                                state.last_error = Some(message.clone());
+                                self.settings.set_sync_state_for(&path, state);
+                                let _ = self.settings.save();
+                                self.status = if sync_transfer_retryable(&message) {
+                                    "Работа офлайн · синхронизация при запуске не проверена".into()
+                                } else {
+                                    "Не удалось проверить синхронизацию при запуске".into()
+                                };
+                            }
+                        }
+                    }
+                }
+                Event::StartupSyncPrepareError { path, message } => {
+                    if self.startup_check_path.as_deref() == Some(path.as_path()) {
+                        self.startup_check_in_flight = false;
+                        self.startup_check_path = None;
+                    }
+                    if self.database_path.as_deref() == Some(path.as_path()) {
+                        let mut state = self.settings.sync_state_for(&path).cloned().unwrap_or_default();
+                        state.last_error = Some(message.clone());
+                        self.settings.set_sync_state_for(&path, state);
+                        let _ = self.settings.save();
+                        self.error = Some(format!("Проверка синхронизации: {message}"));
                     }
                 }
                 Event::MasterPasswordChanged => {
@@ -551,6 +620,10 @@ impl PeplosApp {
                     self.busy = false;
                     if let Some(dialog) = self.unlock.as_mut() {
                         dialog.working = false;
+                        // The database never opened, so no startup sync
+                        // check will report back for it.
+                        self.startup_check_in_flight = false;
+                        self.startup_check_path = None;
                     }
                     self.error = Some(message.clone());
                     self.status = "Операция не выполнена".into();
@@ -885,8 +958,14 @@ impl PeplosApp {
         let path = draft.path.clone();
         let key_file = draft.key_file.clone();
         draft.working = true;
+        self.startup_check_in_flight = false;
+        self.startup_check_path = None;
         let command = if creating { Command::Create { path, password, encryption } } else {
             let sync = self.sync_request(&path);
+            // With FTPS enabled, a background check starts together with
+            // opening the local copy; without it, nothing changes.
+            self.startup_check_in_flight = sync.is_some();
+            self.startup_check_path = if sync.is_some() { Some(path.clone()) } else { None };
             Command::Unlock { path, password, key_file, sync }
         };
         let _ = self.command_tx.send(command);
@@ -1398,8 +1477,9 @@ impl PeplosApp {
                             .max_rect(footer)
                             .layout(Layout::left_to_right(Align::Center)), |ui| {
                             ui.set_min_height(24.0);
-                            if self.busy {
-                                ui.spinner();
+                            if self.busy || self.startup_check_in_flight {
+                                if self.sync_in_flight || self.startup_check_in_flight { spinning_sync_icon(ui, GOLD); }
+                                else { ui.spinner(); }
                             }
                             if !self.status.is_empty() {
                                 ui.add(egui::Label::new(RichText::new(&self.status).size(12.0).color(if self.busy {
@@ -2069,13 +2149,20 @@ impl PeplosApp {
                         ui.add_space(18.0);
                         ui.label(RichText::new("Пароль").size(12.0).color(SECONDARY));
                         let available = ui.available_width();
-                        let password_response = ui.add_sized(
-                            [available, 42.0],
-                            TextEdit::singleline(&mut draft.password)
-                                .password(true)
-                                .hint_text("Введите мастер-пароль")
-                                .margin(Margin::symmetric(13, 10)),
-                        );
+                        // While the database is being unlocked (and possibly
+                        // synchronized), keep the field disabled so the master
+                        // password cannot be entered a second time.
+                        let password_response = ui
+                            .add_enabled_ui(!draft.working, |ui| {
+                                ui.add_sized(
+                                    [available, 42.0],
+                                    TextEdit::singleline(&mut draft.password)
+                                        .password(true)
+                                        .hint_text("Введите мастер-пароль")
+                                        .margin(Margin::symmetric(13, 10)),
+                                )
+                            })
+                            .inner;
                         if !draft.focus_requested {
                             password_response.request_focus();
                             draft.focus_requested = true;
@@ -2135,8 +2222,9 @@ impl PeplosApp {
                         ui.add_space(15.0);
                         if draft.working {
                             ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(RichText::new("Проверяю мастер-ключ…").color(SECONDARY));
+                                if self.sync_in_flight { spinning_sync_icon(ui, GOLD); }
+                                else { ui.spinner(); }
+                                ui.label(RichText::new(if self.sync_in_flight { "Синхронизация…" } else { "Проверяю мастер-ключ…" }).color(SECONDARY));
                             });
                         } else {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2806,7 +2894,7 @@ impl PeplosApp {
                                     ui.heading("Состояние синхронизации");
                                     ui.add_space(8.0);
                                     let connected = draft.enabled && !draft.host.trim().is_empty() && draft.already_has_password;
-                                    let headline = if !draft.enabled { "Синхронизация выключена" } else if !connected { "Подключение не настроено" } else if state.last_error.is_some() { "Требуется внимание" } else if self.busy && self.status.contains("синхронизац") { "Выполняется синхронизация…" } else if pending { "Есть изменения для отправки" } else { "БД синхронизирована" };
+                                    let headline = if !draft.enabled { "Синхронизация выключена" } else if !connected { "Подключение не настроено" } else if state.last_error.is_some() { "Требуется внимание" } else if self.startup_check_in_flight && self.startup_check_path.as_deref() == path.as_deref() { "Проверяю синхронизацию на сервере…" } else if self.busy && self.status.contains("синхронизац") { "Выполняется синхронизация…" } else if pending { "Есть изменения для отправки" } else { "БД синхронизирована" };
                                     Frame::new().fill(SURFACE).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(16)).show(ui, |ui| {
                                         ui.label(RichText::new(headline).size(18.0).strong().color(if pending || state.last_error.is_some() { GOLD } else { WHITE }));
                                         ui.add_space(8.0);
@@ -3209,8 +3297,9 @@ impl eframe::App for PeplosApp {
                             .inner_margin(Margin::symmetric(8, 6))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    if self.busy {
-                                        ui.spinner();
+                                    if self.busy || self.startup_check_in_flight {
+                                        if self.sync_in_flight || self.startup_check_in_flight { spinning_sync_icon(ui, GOLD); }
+                                        else { ui.spinner(); }
                                     }
                                     ui.label(RichText::new(&self.status).size(12.0).color(if self.busy {
                                         SECONDARY
@@ -4310,6 +4399,49 @@ fn icon_text(codepoint: u32, size: f32, color: Color32) -> RichText {
     RichText::new(glyph)
         .font(FontId::new(size, FontFamily::Name("Medeo Icons".into())))
         .color(color)
+}
+
+/// A small rotating refresh/sync indicator.
+///
+/// egui cannot rotate a text glyph, so the icon is drawn as two arrow-tipped
+/// arcs that spin over time. `ui.request_repaint()` keeps the animation alive
+/// for as long as the indicator is visible.
+fn spinning_sync_icon(ui: &mut egui::Ui, color: Color32) {
+    const SIZE: f32 = 16.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(SIZE), egui::Sense::hover());
+    ui.request_repaint();
+
+    let center = rect.center();
+    let radius = SIZE * 0.34;
+    let rotation = ui.input(|input| input.time) as f32 * 3.2; // radians per second
+    let stroke = Stroke::new(1.6, color);
+    let arc = 2.35_f32; // length of each arrow's arc (~135°)
+    const STEPS: u32 = 16;
+
+    for half in 0..2 {
+        let base = rotation + half as f32 * std::f32::consts::PI;
+        let points: Vec<egui::Pos2> = (0..=STEPS)
+            .map(|step| {
+                let angle = base + arc * step as f32 / STEPS as f32;
+                center + Vec2::new(angle.cos(), angle.sin()) * radius
+            })
+            .collect();
+        ui.painter().add(egui::Shape::line(points, stroke));
+
+        // Arrow head at the leading end of the arc.
+        let tip_angle = base + arc;
+        let tip = center + Vec2::new(tip_angle.cos(), tip_angle.sin()) * radius;
+        let back = tip_angle - 0.5;
+        let back_dir = Vec2::new(back.cos(), back.sin());
+        ui.painter().add(egui::Shape::line(
+            vec![center + back_dir * (radius + 3.0), tip],
+            stroke,
+        ));
+        ui.painter().add(egui::Shape::line(
+            vec![center + back_dir * (radius - 3.0), tip],
+            stroke,
+        ));
+    }
 }
 
 fn standard_icon_choices() -> Vec<(u32, u32)> {

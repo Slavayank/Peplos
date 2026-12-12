@@ -43,6 +43,25 @@ pub(super) enum Outcome {
     Conflict(Box<Conflict>),
 }
 
+/// Result of the background synchronization check performed right after the
+/// local database is opened. The check is read-only: it never uploads,
+/// overwrites the local file or merges anything. Sending the local version
+/// or resolving a difference stays with the explicit Save flow.
+pub enum StartupCheck {
+    /// Local and server copies are byte-identical; carries the common SHA-256.
+    Matches(String),
+    /// The server has no copy of this database yet.
+    NoRemote,
+    /// The server copy equals the last synchronized version: local changes
+    /// are waiting to be uploaded.
+    LocalAhead,
+    /// The local copy equals the last synchronized version: a newer
+    /// version is waiting on the server.
+    ServerAhead,
+    /// Both sides moved away from the last synchronized version.
+    Diverged,
+}
+
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -216,6 +235,104 @@ pub(super) fn check(vault: &mut Vault, request: SyncRequest, publish: bool) -> R
     )
 }
 
+/// Compare the local file with the server copy without touching either.
+/// Returns the SHA-256 of the local bytes that were compared, so the caller
+/// can drop the result if the user saved the database in the meantime, plus
+/// the downloaded server bytes when the versions diverged (so conflicts can
+/// be prepared without downloading twice).
+/// On a match the baseline copy is refreshed, exactly as a completed
+/// synchronization would do.
+pub(super) fn startup_check(
+    path: &Path,
+    request: &SyncRequest,
+) -> Result<(String, StartupCheck, Option<Vec<u8>>)> {
+    let local = fs::read(path)?;
+    let local_hash = digest(&local);
+    let Some(remote) = download(path, &request.config)? else {
+        return Ok((local_hash, StartupCheck::NoRemote, None));
+    };
+    let remote_hash = digest(&remote);
+    if local_hash == remote_hash {
+        let common = remember(path, &local)?;
+        return Ok((local_hash, StartupCheck::Matches(common), None));
+    }
+    let common = request.common_hash.as_deref();
+    let (check, remote_bytes) = if common == Some(remote_hash.as_str()) {
+        (StartupCheck::LocalAhead, None)
+    } else if common == Some(local_hash.as_str()) {
+        (StartupCheck::ServerAhead, None)
+    } else {
+        (StartupCheck::Diverged, Some(remote))
+    };
+    Ok((local_hash, check, remote_bytes))
+}
+
+/// Prepare the entry conflicts of a diverged startup check for the existing
+/// resolution dialog, without saving or uploading anything yet.
+/// Returns the first conflict when a decision is needed, or `None` when the
+/// caller should fall back to the plain diverged notification: unsaved
+/// changes in memory, a changed local file, a merge already in progress, or
+/// versions that merge automatically (no conflicting entries).
+pub(super) fn prepare_startup_conflicts(
+    vault: &mut Vault,
+    path: &Path,
+    local_sha256: &str,
+    remote: &[u8],
+    request: SyncRequest,
+) -> Result<Option<Box<Conflict>>> {
+    let local = fs::read(path)?;
+    if vault.path.as_deref() != Some(path)
+        || vault.pending_sync.is_some()
+        || vault.db.as_ref().is_none_or(|db| db.data_modified)
+        || digest(&local) != local_sha256
+    {
+        return Ok(None);
+    }
+    let key = vault.key.as_ref().context("База закрыта")?;
+    let server = open_database(remote, key).map_err(|_| {
+        anyhow!("Серверная база не открывается текущим мастер-ключом. Обе копии сохранены.")
+    })?;
+    let local_db = open_database(local.as_slice(), key)?;
+    if server.root_group_id != local_db.root_group_id {
+        return Err(anyhow!(
+            "На сервере находится другая база. Проверьте папку и имя файла."
+        ));
+    }
+    let baseline = request.common_hash.as_ref().and_then(|hash| {
+        let bytes = fs::read(baseline_path(path).ok()?).ok()?;
+        if digest(&bytes) == *hash {
+            open_database(bytes.as_slice(), key).ok()
+        } else {
+            None
+        }
+    });
+    let (merged, conflicts) = merge(local_db, &server, baseline.as_ref())?;
+    if conflicts.is_empty() {
+        return Ok(None);
+    }
+    let pending = PendingSync {
+        request,
+        local_hash: local_sha256.to_string(),
+        remote_hash: digest(remote),
+        merged,
+        conflicts,
+    };
+    let conflict = front_conflict(&pending);
+    vault.pending_sync = Some(pending);
+    Ok(conflict)
+}
+
+fn front_conflict(pending: &PendingSync) -> Option<Box<Conflict>> {
+    let item = pending.conflicts.front()?;
+    Some(Box::new(Conflict {
+        local: item.local.as_ref().map(|(entry, _)| entry.clone()),
+        server: item.server.as_ref().map(|(entry, _)| entry.clone()),
+        local_folder: item.local_folder.clone(),
+        server_folder: item.server_folder.clone(),
+        remaining: pending.conflicts.len(),
+    }))
+}
+
 fn check_local_bytes(vault: &mut Vault, bytes: &[u8]) -> Result<()> {
     let key = vault.key.as_ref().context("База закрыта")?;
     let mut db =
@@ -259,16 +376,9 @@ pub(super) fn resolve(vault: &mut Vault, decision: Decision) -> Result<Outcome> 
 }
 
 fn continue_sync(vault: &mut Vault, mut pending: PendingSync) -> Result<Outcome> {
-    if let Some(item) = pending.conflicts.front() {
-        let conflict = Conflict {
-            local: item.local.as_ref().map(|(entry, _)| entry.clone()),
-            server: item.server.as_ref().map(|(entry, _)| entry.clone()),
-            local_folder: item.local_folder.clone(),
-            server_folder: item.server_folder.clone(),
-            remaining: pending.conflicts.len(),
-        };
+    if let Some(conflict) = front_conflict(&pending) {
         vault.pending_sync = Some(pending);
-        return Ok(Outcome::Conflict(Box::new(conflict)));
+        return Ok(Outcome::Conflict(conflict));
     }
 
     let path = vault.path.clone().context("База не открыта")?;
@@ -560,6 +670,81 @@ mod tests {
             conflicts[0].server.as_ref().unwrap().0.password.as_str(),
             "server"
         );
+    }
+
+    fn startup_vault(local: &Database, password: &[u8], modified: bool) -> (Vault, PathBuf, String, Vec<u8>) {
+        let key = CompositeKey::new().with_password(password);
+        let mut local_bytes = Vec::new();
+        save_database(&mut local_bytes, local, &key).unwrap();
+        let path = std::env::temp_dir().join(format!("peplos-prepare-{}.kdbx", Uuid::new_v4()));
+        fs::write(&path, &local_bytes).unwrap();
+        let local_hash = digest(&local_bytes);
+        let mut db = copy(local);
+        db.data_modified = modified;
+        let vault = Vault {
+            db: Some(db),
+            key: Some(CompositeKey::new().with_password(password)),
+            path: Some(path.clone()),
+            pending_sync: None,
+            retry_base_sha256: None,
+        };
+        (vault, path, local_hash, local_bytes)
+    }
+
+    fn dummy_request() -> SyncRequest {
+        SyncRequest {
+            config: SyncConfig {
+                enabled: true,
+                host: "localhost".into(),
+                port: 21,
+                username: String::new(),
+                remote_directory: String::new(),
+                password_dpapi: String::new(),
+            },
+            common_hash: None,
+        }
+    }
+
+    #[test]
+    fn startup_prepare_returns_first_conflict_and_stores_pending() {
+        let (base, _, first, _) = fixture();
+        let mut local = copy(&base);
+        let mut server = copy(&base);
+        local.entries.get_mut(&first).unwrap().title = "Локально".into();
+        server.entries.get_mut(&first).unwrap().title = "Сервер".into();
+        let key = CompositeKey::new().with_password(b"test-password");
+        let mut remote_bytes = Vec::new();
+        save_database(&mut remote_bytes, &server, &key).unwrap();
+        let (mut vault, path, local_hash, _) = startup_vault(&local, b"test-password", false);
+
+        let conflict = prepare_startup_conflicts(&mut vault, &path, &local_hash, &remote_bytes, dummy_request())
+            .unwrap()
+            .expect("diverged entry must produce a conflict");
+        assert_eq!(conflict.local.as_ref().unwrap().title, "Локально");
+        assert_eq!(conflict.server.as_ref().unwrap().title, "Сервер");
+        assert!(vault.pending_sync.is_some());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn startup_prepare_skips_when_modified_or_file_changed() {
+        let (base, _, first, _) = fixture();
+        let mut local = copy(&base);
+        let mut server = copy(&base);
+        local.entries.get_mut(&first).unwrap().title = "Локально".into();
+        server.entries.get_mut(&first).unwrap().title = "Сервер".into();
+        let key = CompositeKey::new().with_password(b"test-password");
+        let mut remote_bytes = Vec::new();
+        save_database(&mut remote_bytes, &server, &key).unwrap();
+
+        let (mut vault, path, local_hash, _) = startup_vault(&local, b"test-password", true);
+        assert!(prepare_startup_conflicts(&mut vault, &path, &local_hash, &remote_bytes, dummy_request()).unwrap().is_none());
+        let _ = fs::remove_file(&path);
+
+        let (mut vault, path, _, _) = startup_vault(&local, b"test-password", false);
+        assert!(prepare_startup_conflicts(&mut vault, &path, &"0".repeat(64), &remote_bytes, dummy_request()).unwrap().is_none());
+        assert!(vault.pending_sync.is_none());
+        let _ = fs::remove_file(&path);
     }
 
     #[test]

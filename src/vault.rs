@@ -22,7 +22,7 @@ use crate::storage::SyncConfig;
 
 #[path = "sync.rs"]
 mod sync;
-pub use sync::{Conflict, Decision, SyncRequest};
+pub use sync::{Conflict, Decision, StartupCheck, SyncRequest};
 
 #[derive(Clone, Debug)]
 pub struct GroupInfo {
@@ -140,6 +140,14 @@ pub enum Command {
         sync: Option<SyncRequest>,
     },
     ResolveSync(Decision),
+    /// Hand the server copy downloaded by the background startup check to
+    /// the worker, so entry conflicts can be prepared for the dialog.
+    PrepareStartupSync {
+        path: PathBuf,
+        local_sha256: String,
+        remote_bytes: Vec<u8>,
+        request: SyncRequest,
+    },
     TestFtps {
         config: SyncConfig,
     },
@@ -166,6 +174,16 @@ pub enum Event {
         path: Option<PathBuf>,
     },
     MasterPasswordChanged,
+    StartupSyncChecked {
+        path: PathBuf,
+        /// SHA-256 of the local file that was compared, when it could be read.
+        local_sha256: Option<String>,
+        result: std::result::Result<StartupCheck, String>,
+    },
+    StartupSyncPrepareError {
+        path: PathBuf,
+        message: String,
+    },
     FtpsTest(std::result::Result<(), String>),
     Error(String),
 }
@@ -181,14 +199,20 @@ struct Vault {
 pub fn spawn_worker(ctx: eframe::egui::Context) -> (Sender<Command>, Receiver<Event>) {
     let (command_tx, command_rx) = unbounded::<Command>();
     let (event_tx, event_rx) = unbounded::<Event>();
+    let worker_command_tx = command_tx.clone();
     thread::Builder::new()
         .name("peplos-vault".into())
-        .spawn(move || worker_loop(command_rx, event_tx, ctx))
+        .spawn(move || worker_loop(command_rx, worker_command_tx, event_tx, ctx))
         .expect("could not start the Peplos database worker");
     (command_tx, event_rx)
 }
 
-fn worker_loop(rx: Receiver<Command>, tx: Sender<Event>, ctx: eframe::egui::Context) {
+fn worker_loop(
+    rx: Receiver<Command>,
+    command_tx: Sender<Command>,
+    tx: Sender<Event>,
+    ctx: eframe::egui::Context,
+) {
     let mut vault = Vault {
         db: None,
         key: None,
@@ -229,13 +253,52 @@ fn worker_loop(rx: Receiver<Command>, tx: Sender<Event>, ctx: eframe::egui::Cont
                         vault.path = Some(path.clone());
                         vault.pending_sync = None;
                         if let Some(request) = sync {
-                            send(&tx, &ctx, Event::Progress("Проверяю версию базы на сервере…".into()));
-                            finish_sync(&mut vault, Instant::now(), Some(path), &tx, &ctx, |vault| {
-                                sync::check(vault, request, false)
-                            })
-                        } else {
-                            Event::Opened { path, snapshot: snapshot(vault.db.as_ref().unwrap()) }
+                            // The startup synchronization check runs on a detached
+                            // thread: opening the local copy must not wait
+                            // for FTPS, and the worker must stay free for
+                            // user commands while the server is contacted.
+                            let check_tx = tx.clone();
+                            let check_ctx = ctx.clone();
+                            let check_command_tx = command_tx.clone();
+                            let check_path = path.clone();
+                            thread::spawn(move || {
+                                let (local_sha256, result, remote_bytes) =
+                                    match sync::startup_check(&check_path, &request) {
+                                        Ok((hash, check, remote)) => (Some(hash), Ok(check), remote),
+                                        Err(error) => (None, Err(format!("{error:#}")), None),
+                                    };
+                                // Diverged versions: let the worker prepare
+                                // entry conflicts from the downloaded bytes;
+                                // it reports back with the conflict dialog
+                                // event, a plain diverged notification, or a
+                                // preparation error.
+                                let prepare = match (&result, &local_sha256, &remote_bytes) {
+                                    (Ok(StartupCheck::Diverged), Some(hash), Some(bytes)) => {
+                                        Some((hash.clone(), bytes.clone()))
+                                    }
+                                    _ => None,
+                                };
+                                if let Some((hash, remote_bytes)) = prepare {
+                                    let _ = check_command_tx.send(Command::PrepareStartupSync {
+                                        path: check_path,
+                                        local_sha256: hash,
+                                        remote_bytes,
+                                        request,
+                                    });
+                                    return;
+                                }
+                                send(
+                                    &check_tx,
+                                    &check_ctx,
+                                    Event::StartupSyncChecked {
+                                        path: check_path,
+                                        local_sha256,
+                                        result,
+                                    },
+                                );
+                            });
                         }
+                        Event::Opened { path, snapshot: snapshot(vault.db.as_ref().unwrap()) }
                     }
                     Err(error) => Event::Error(error.to_string()),
                 }
@@ -426,6 +489,22 @@ fn worker_loop(rx: Receiver<Command>, tx: Sender<Event>, ctx: eframe::egui::Cont
                 } else {
                     password.zeroize();
                     Event::Error("База не открыта".into())
+                }
+            }
+            Command::PrepareStartupSync { path, local_sha256, remote_bytes, request } => {
+                match sync::prepare_startup_conflicts(&mut vault, &path, &local_sha256, &remote_bytes, request) {
+                    Ok(Some(conflict)) => Event::SyncConflict(conflict),
+                    // No prepared dialog (unsaved changes, changed file, or
+                    // automatically mergeable): plain diverged notification.
+                    Ok(None) => Event::StartupSyncChecked {
+                        path,
+                        local_sha256: Some(local_sha256),
+                        result: Ok(StartupCheck::Diverged),
+                    },
+                    Err(error) => Event::StartupSyncPrepareError {
+                        path,
+                        message: format!("{error:#}"),
+                    },
                 }
             }
             Command::ResolveSync(decision) => {
