@@ -2,6 +2,10 @@
 
 Peplos is a portable KeePass database manager for Windows, written in Rust. It opens an existing database or creates a new one and works without installation.
 
+**[Download Peplos for Windows](https://github.com/Slavayank/Peplos/releases/latest)**
+
+![Peplos artwork — a vault dial and key with gold accents](https://raw.githubusercontent.com/Slavayank/Slavayank/main/peplos.webp)
+
 ## Download and run
 
 1. Download `Peplos.exe` from the [latest release](https://github.com/Slavayank/Peplos/releases/latest).
